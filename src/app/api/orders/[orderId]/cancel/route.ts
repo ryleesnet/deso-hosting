@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   getOrder,
-  updateOrder,
   getSubscriptionByOrder,
   deleteSubscription,
 } from "@/lib/db";
-import { destroyVM } from "@/lib/proxmox";
-import { resolveOrderVmLocation } from "@/lib/proxmox-vm-locator";
-import { releasePublicIpAssignmentByOrderId } from "@/lib/public-ip-store";
 import { requireUser } from "@/lib/api-auth";
 import { cancelPaypalSubscription, paypalIsConfigured } from "@/lib/paypal";
+import {
+  destroyVmForOrderCancel,
+  finalizeOrderCancellation,
+  OrderCancelError,
+} from "@/lib/order-cancel";
 
 export async function POST(
   req: NextRequest,
@@ -31,6 +32,9 @@ export async function POST(
     }
 
     if (order.status === "cancelled") {
+      // Retry leftover cleanup: a previous cancel may have marked the order
+      // cancelled even though Proxmox destroy failed.
+      await destroyVmForOrderCancel(order);
       const orphanedSub = await getSubscriptionByOrder(orderId);
       if (orphanedSub) {
         await deleteSubscription(orphanedSub.id);
@@ -59,30 +63,14 @@ export async function POST(
       }
     }
 
-    if (order.vmid > 0 && order.node && order.node !== "pending") {
-      try {
-        const { node } = await resolveOrderVmLocation(order);
-        await destroyVM(node, order.vmid);
-      } catch (err) {
-        console.error("Proxmox destroy failed (VM may already be gone):", err);
-      }
-    }
-
-    await releasePublicIpAssignmentByOrderId(orderId);
-
-    const nowIso = new Date().toISOString();
-    await updateOrder(orderId, {
-      status: "cancelled",
-      cancelledAt: nowIso,
-    });
-
-    const subscription = await getSubscriptionByOrder(orderId);
-    if (subscription) {
-      await deleteSubscription(subscription.id);
-    }
+    await finalizeOrderCancellation(order);
 
     return NextResponse.json({ success: true });
   } catch (err) {
+    if (err instanceof OrderCancelError) {
+      console.error("[order cancel]", err.message);
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     console.error(err);
     return NextResponse.json(
       { error: "Failed to cancel order" },

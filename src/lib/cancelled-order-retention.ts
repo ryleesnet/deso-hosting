@@ -4,6 +4,7 @@
  */
 
 import { deleteOrder, getOrders, type Order } from "@/lib/db";
+import { resolveCurrentNodeForVmid } from "@/lib/proxmox";
 
 /** Days to retain a cancelled order document before deletion. */
 export function cancelledOrderRetentionDays(): number {
@@ -34,6 +35,24 @@ export async function purgeCancelledOrdersPastRetention(): Promise<{
     if (o.status !== "cancelled") continue;
     const ts = cancelledAtMs(o);
     if (ts == null || ts > cutoff) continue;
+    const vmid = Number(o.vmid) || 0;
+    if (vmid > 0) {
+      const stillThere = await resolveCurrentNodeForVmid(vmid, o.node);
+      if (stillThere) {
+        const liveOwner = orders.find(
+          (other) =>
+            other.id !== o.id &&
+            Number(other.vmid) === vmid &&
+            other.status !== "cancelled"
+        );
+        if (!liveOwner) {
+          console.warn(
+            `[purge-cancelled-orders] keeping ${o.id}: VM ${vmid} is still on ${stillThere.node}`
+          );
+          continue;
+        }
+      }
+    }
     await deleteOrder(o.id);
     deletedOrderIds.push(o.id);
   }

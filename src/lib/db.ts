@@ -154,6 +154,17 @@ export interface Order {
    */
   paymentProvider?: "deso" | "paypal";
   /**
+   * Token used for the initial charge: DESO, DUSDC, or PAYPAL.
+   * Absent on older orders; PayPal orders can still be identified by
+   * `paymentProvider === "paypal"`.
+   */
+  paymentToken?: PaymentToken;
+  /**
+   * On-chain checkout transaction (hex or base58) for the initial DESO/dUSDC
+   * payment. Used to refund that charge later. Absent on older orders.
+   */
+  paymentTxHash?: string;
+  /**
    * PayPal Billing Agreement (Subscriptions v1) id for this order — present
    * when `paymentProvider === "paypal"`. We use it to (a) verify the initial
    * approval, (b) cancel/refund on VPS cancel, and (c) look up the current

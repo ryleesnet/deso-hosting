@@ -20,6 +20,7 @@ import {
   type RenewalTxRecord,
   type VPSService,
 } from "@/lib/db";
+import { listPaymentRefunds } from "@/lib/payment-refunds";
 
 const COL_MARKS = "accounting_marks";
 const COL_MANUAL = "accounting_manual_payments";
@@ -46,6 +47,8 @@ export interface AccountingEntry {
   /** On-chain tx hash or PayPal sale id, when this row is a renewal. */
   reference?: string;
   enteredAt?: string;
+  refundedAt?: string;
+  refundTxHash?: string;
 }
 
 export interface AccountingQueueResult {
@@ -86,7 +89,11 @@ function orderEntryId(orderId: string): string {
 }
 
 function railLabel(order: Order): string {
-  return order.paymentProvider === "paypal" ? "PayPal" : "DeSo";
+  if (order.paymentProvider === "paypal" || order.paymentToken === "PAYPAL") {
+    return "PayPal";
+  }
+  if (order.paymentToken === "DUSDC") return "dUSDC";
+  return "DeSo";
 }
 
 function renewalRail(tx: RenewalTxRecord): string {
@@ -175,14 +182,21 @@ async function readManualPayments(): Promise<
 }
 
 export async function listAccountingEntries(): Promise<AccountingEntry[]> {
-  const [orders, services, renewals, manuals, marks, rate] = await Promise.all([
-    getOrders(),
-    getServices(),
-    listRenewalTxs(),
-    readManualPayments(),
-    readMarks(),
-    getUsdPerDeso().catch(() => null),
-  ]);
+  const [orders, services, renewals, manuals, marks, rate, refunds] =
+    await Promise.all([
+      getOrders(),
+      getServices(),
+      listRenewalTxs(),
+      readManualPayments(),
+      readMarks(),
+      getUsdPerDeso().catch(() => null),
+      listPaymentRefunds().catch(() => []),
+    ]);
+  const refundById = new Map(
+    refunds
+      .filter((r) => r.status === "completed")
+      .map((r) => [r.id, r] as const)
+  );
 
   const usdPerDeso = rate?.usdPerDeso ?? 0;
   const serviceById = new Map(services.map((s) => [s.id, s]));
@@ -202,7 +216,10 @@ export async function listAccountingEntries(): Promise<AccountingEntry[]> {
       rail: railLabel(order),
       months: 1,
       usdCents: monthly,
+      reference: order.paymentTxHash,
       enteredAt: marks.get(id),
+      refundedAt: refundById.get(`order:${order.id}`)?.refundedAt,
+      refundTxHash: refundById.get(`order:${order.id}`)?.refundTxHash,
     });
   }
 
@@ -235,6 +252,10 @@ export async function listAccountingEntries(): Promise<AccountingEntry[]> {
         usdCents: recorded,
         reference: tx.txHashHex,
         enteredAt: marks.get(id),
+        refundedAt: refundById.get(`renewal:${tx.txHashHex}:${orderId}`)
+          ?.refundedAt,
+        refundTxHash: refundById.get(`renewal:${tx.txHashHex}:${orderId}`)
+          ?.refundTxHash,
       });
     }
   }
@@ -294,6 +315,7 @@ export function filterAccountingEntries(
       e.vmDisplayName,
       e.serviceName,
       e.reference,
+      e.refundTxHash,
       e.rail,
       e.kind,
       e.orderStatus,

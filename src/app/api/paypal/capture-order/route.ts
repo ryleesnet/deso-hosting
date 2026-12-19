@@ -286,6 +286,7 @@ export async function POST(req: NextRequest) {
 
     const paypalFields = {
       paymentProvider: "paypal" as const,
+      paymentToken: "PAYPAL" as const,
       paypalSubscriptionId,
       paypalPlanId: expected.paypalPlanId,
       paypalMonthlyUsdCents,

@@ -160,6 +160,7 @@ export async function POST(req: NextRequest) {
 
     await updateOrder(orderId, {
       paymentProvider: "paypal",
+      paymentToken: "PAYPAL",
       paypalSubscriptionId,
       paypalPlanId: expected.paypalPlanId,
       paypalMonthlyUsdCents,

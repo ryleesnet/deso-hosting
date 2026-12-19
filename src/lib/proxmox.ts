@@ -1696,9 +1696,101 @@ export async function restoreVmFromBackup(
   await startVM(node, vmid);
 }
 
+function proxmoxHttpStatus(err: unknown): number | undefined {
+  return (err as { response?: { status?: number } })?.response?.status;
+}
+
+/** PVE often answers 500 "Configuration file ... does not exist" instead of 404. */
+function isProxmoxVmMissingError(err: unknown): boolean {
+  const status = proxmoxHttpStatus(err);
+  if (status === 404) return true;
+  const response = (
+    err as {
+      response?: { statusText?: string; data?: { message?: unknown } };
+    }
+  )?.response;
+  const parts = [
+    response?.statusText,
+    typeof response?.data?.message === "string" ? response.data.message : "",
+    err instanceof Error ? err.message : "",
+  ];
+  return /does not exist|no such (vm|qemu)|unable to find/i.test(parts.join(" "));
+}
+
+/**
+ * Stop the guest if needed, destroy it, wait for the Proxmox task, and confirm
+ * the VMID is gone from the cluster. A missing VM is treated as success.
+ *
+ * Proxmox refuses `DELETE /qemu/{vmid}` while the guest is running, and the
+ * delete call itself only queues a task. Callers that release IPs or recycle
+ * VMIDs must wait until this returns.
+ */
 export async function destroyVM(node: string, vmid: number): Promise<void> {
+  const targetNode = node.trim();
+  if (!targetNode || !Number.isFinite(vmid) || vmid <= 0) {
+    throw new Error("destroyVM: node and vmid are required");
+  }
+
   const client = await getProxmoxClient();
-  await client.delete(`/nodes/${node}/qemu/${vmid}`);
+
+  let power: string | undefined;
+  try {
+    const { data } = await client.get(
+      `/nodes/${targetNode}/qemu/${vmid}/status/current`
+    );
+    power = data.data?.status;
+  } catch (err) {
+    if (isProxmoxVmMissingError(err)) {
+      const elsewhere = await resolveCurrentNodeForVmid(vmid, targetNode);
+      if (!elsewhere) return;
+      if (elsewhere.node !== targetNode) {
+        await destroyVM(elsewhere.node, vmid);
+        return;
+      }
+    } else {
+      throw err;
+    }
+  }
+
+  if (normalizeQemuStatusField(power) !== "stopped") {
+    try {
+      await stopVM(targetNode, vmid, { overruleShutdown: true });
+      await waitUntilVmStopped(client, targetNode, vmid);
+    } catch (err) {
+      if (!isProxmoxVmMissingError(err)) throw err;
+      const stillThere = await resolveCurrentNodeForVmid(vmid);
+      if (!stillThere) return;
+      throw err;
+    }
+  }
+
+  try {
+    const res = await client.delete(`/nodes/${targetNode}/qemu/${vmid}`, {
+      params: {
+        purge: 1,
+        "destroy-unreferenced-disks": 1,
+      },
+    });
+    const upid = res.data?.data;
+    if (typeof upid === "string" && upid.startsWith("UPID:")) {
+      await waitForTask(
+        client,
+        upid,
+        targetNode,
+        hardwareTaskPollTimeoutMs(),
+        "qemu-destroy"
+      );
+    }
+  } catch (err) {
+    if (!isProxmoxVmMissingError(err)) throw err;
+  }
+
+  const stillThere = await resolveCurrentNodeForVmid(vmid);
+  if (stillThere) {
+    throw new Error(
+      `VM ${vmid} is still present on ${stillThere.node} after destroy`
+    );
+  }
 }
 
 /**

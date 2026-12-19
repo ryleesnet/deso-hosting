@@ -13,8 +13,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   getOrder,
   getSubscriptionByOrder,
-  deleteSubscription,
-  updateOrder,
+  updateSubscription,
 } from "@/lib/db";
 import { requireAdmin } from "@/lib/api-auth";
 import {
@@ -22,9 +21,10 @@ import {
   paypalIsConfigured,
   refundLatestSubscriptionSale,
 } from "@/lib/paypal";
-import { destroyVM } from "@/lib/proxmox";
-import { resolveOrderVmLocation } from "@/lib/proxmox-vm-locator";
-import { releasePublicIpAssignmentByOrderId } from "@/lib/public-ip-store";
+import {
+  finalizeOrderCancellation,
+  OrderCancelError,
+} from "@/lib/order-cancel";
 
 export async function POST(
   req: NextRequest,
@@ -102,9 +102,7 @@ export async function POST(
       // billing. Subscription is marked past_due; user can re-authorize.
       const subscription = await getSubscriptionByOrder(orderId);
       if (subscription) {
-        await import("@/lib/db").then(({ updateSubscription }) =>
-          updateSubscription(subscription.id, { status: "past_due" })
-        );
+        await updateSubscription(subscription.id, { status: "past_due" });
       }
       return NextResponse.json({
         success: true,
@@ -114,26 +112,7 @@ export async function POST(
     }
 
     // Same cancellation lifecycle as `/api/orders/[orderId]/cancel`.
-    if (order.vmid > 0 && order.node && order.node !== "pending") {
-      try {
-        const { node } = await resolveOrderVmLocation(order);
-        await destroyVM(node, order.vmid);
-      } catch (err) {
-        console.error(
-          "[paypal-refund] Proxmox destroy failed (VM may already be gone):",
-          err
-        );
-      }
-    }
-    await releasePublicIpAssignmentByOrderId(orderId);
-    await updateOrder(orderId, {
-      status: "cancelled",
-      cancelledAt: new Date().toISOString(),
-    });
-    const subscription = await getSubscriptionByOrder(orderId);
-    if (subscription) {
-      await deleteSubscription(subscription.id);
-    }
+    await finalizeOrderCancellation(order);
 
     return NextResponse.json({
       success: true,
@@ -141,6 +120,10 @@ export async function POST(
       cancelled: true,
     });
   } catch (err) {
+    if (err instanceof OrderCancelError) {
+      console.error("[paypal-refund]", err.message);
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     console.error("[paypal-refund]", err);
     return NextResponse.json(
       {

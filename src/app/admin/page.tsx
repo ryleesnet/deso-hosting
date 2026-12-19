@@ -397,6 +397,8 @@ export default function AdminPage() {
    */
   const [paypalRefundBusy, setPaypalRefundBusy] = useState<string | null>(null);
   const [paypalRefundError, setPaypalRefundError] = useState<string | null>(null);
+  const [onchainRefundBusy, setOnchainRefundBusy] = useState<string | null>(null);
+  const [onchainRefundError, setOnchainRefundError] = useState<string | null>(null);
 
   async function handlePaypalRefund(orderId: string) {
     if (
@@ -438,6 +440,119 @@ export default function AdminPage() {
       );
     } finally {
       setPaypalRefundBusy(null);
+    }
+  }
+
+  /**
+   * Admin action: refund the latest DeSo or dUSDC payment on this order and
+   * destroy the VPS. If the payment-wallet seed is not configured, the admin
+   * can send the refund from that wallet and paste the transaction hash.
+   */
+  async function handleOnchainRefund(order: AdminOrder) {
+    const method =
+      order.paymentToken === "DUSDC" ? "dUSDC" : "DeSo";
+    setOnchainRefundError(null);
+    setOnchainRefundBusy(order.id);
+    try {
+      const previewRes = await apiFetch(
+        `/api/admin/refunds?orderId=${encodeURIComponent(order.id)}`
+      );
+      const previewData = (await previewRes.json().catch(() => ({}))) as {
+        error?: string;
+        preview?: {
+          amountLabel?: string;
+          token?: string;
+          recipientPublicKey?: string;
+          canAutoSend?: boolean;
+          alreadyRefunded?: boolean;
+          autoSendError?: string | null;
+        };
+      };
+      if (!previewRes.ok) {
+        throw new Error(previewData.error || `Request failed (${previewRes.status})`);
+      }
+      const preview = previewData.preview;
+      if (!preview) throw new Error("Could not load refund details");
+      if (preview.alreadyRefunded) {
+        throw new Error("This payment has already been refunded");
+      }
+      const amount = preview.amountLabel || "the original amount";
+      const tokenLabel = preview.token === "DUSDC" ? "dUSDC" : method;
+      if (
+        !confirm(
+          `Refund ${amount} via ${tokenLabel} to the customer and destroy the VPS?\n\nThis cannot be undone.`
+        )
+      ) {
+        return;
+      }
+
+      let refundTxHash: string | undefined;
+      if (!preview.canAutoSend) {
+        const pasted = prompt(
+          `${preview.autoSendError || "Automatic refunds are not configured."}\n\nSend ${amount} from the hosting payment wallet to:\n${preview.recipientPublicKey}\n\nThen paste the refund transaction hash:`
+        );
+        if (!pasted?.trim()) return;
+        refundTxHash = pasted.trim();
+      }
+
+      const res = await apiFetch("/api/admin/refunds", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orderId: order.id,
+          cancelVps: true,
+          refundTxHash,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        needsManualRefund?: boolean;
+        preview?: { amountLabel?: string; recipientPublicKey?: string };
+        refundTxHash?: string;
+        cancelled?: boolean;
+      };
+      if (!res.ok && data.needsManualRefund) {
+        const pasted = prompt(
+          `${data.error || "Send the refund from the payment wallet."}\n\nSend ${data.preview?.amountLabel || amount} to:\n${data.preview?.recipientPublicKey || preview.recipientPublicKey}\n\nThen paste the refund transaction hash:`
+        );
+        if (!pasted?.trim()) return;
+        const retry = await apiFetch("/api/admin/refunds", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            orderId: order.id,
+            cancelVps: true,
+            refundTxHash: pasted.trim(),
+          }),
+        });
+        const retryData = (await retry.json().catch(() => ({}))) as {
+          error?: string;
+          refundTxHash?: string;
+        };
+        if (!retry.ok) {
+          throw new Error(retryData.error || `Request failed (${retry.status})`);
+        }
+        alert(
+          `Refunded ${amount} via ${tokenLabel}. Tx: ${retryData.refundTxHash || pasted.trim()}`
+        );
+        loadData();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `Request failed (${res.status})`);
+      }
+      alert(
+        `Refunded ${amount} via ${tokenLabel}${
+          data.cancelled ? " and cancelled the VPS" : ""
+        }. Tx: ${data.refundTxHash || "?"}`
+      );
+      loadData();
+    } catch (e) {
+      setOnchainRefundError(
+        e instanceof Error ? e.message : "Refund failed"
+      );
+    } finally {
+      setOnchainRefundBusy(null);
     }
   }
 
@@ -667,6 +782,17 @@ export default function AdminPage() {
             PayPal refund: {paypalRefundError}
             <button
               onClick={() => setPaypalRefundError(null)}
+              className="ml-2 underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+        {onchainRefundError && (
+          <div className="mt-4 rounded-lg border border-red-500/50 bg-red-500/10 px-4 py-2 text-sm text-red-400">
+            Refund: {onchainRefundError}
+            <button
+              onClick={() => setOnchainRefundError(null)}
               className="ml-2 underline"
             >
               Dismiss
@@ -977,6 +1103,22 @@ export default function AdminPage() {
                           {paypalRefundBusy === o.id
                             ? "Refunding…"
                             : "Refund via PayPal"}
+                        </button>
+                      ) : null}
+                      {o.paymentProvider !== "paypal" &&
+                      o.paymentToken !== "PAYPAL" ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleOnchainRefund(o)}
+                          disabled={onchainRefundBusy === o.id}
+                          title="Refund the latest DeSo or dUSDC payment and destroy the VPS"
+                          className="rounded border border-blue-500/50 px-2 py-1 text-xs text-blue-400 hover:bg-blue-500/10 disabled:opacity-50"
+                        >
+                          {onchainRefundBusy === o.id
+                            ? "Refunding…"
+                            : o.paymentToken === "DUSDC"
+                              ? "Refund via dUSDC"
+                              : "Refund via DeSo"}
                         </button>
                       ) : null}
                       {(o.status === "pending" || o.status === "provisioning") && (

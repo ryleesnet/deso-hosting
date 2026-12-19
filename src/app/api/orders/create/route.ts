@@ -22,9 +22,12 @@ import {
   effectiveTemplatesForCheckout,
 } from "@/lib/image-profiles";
 import { requireUser } from "@/lib/api-auth";
+import { parsePaymentToken } from "@/lib/deso-tokens";
 import { ORDER_TERMS_REVISION } from "@/lib/terms-revision";
 import { getProxmoxHostConfig } from "@/lib/proxmox-host-config";
 import { validateVmDisplayName } from "@/lib/vm-name";
+import { lookupOnchainPaymentWithRetry } from "@/lib/deso-onchain-payment";
+import { getDesoPaymentRecipientPublicKey } from "@/lib/payment-public-key";
 
 export async function POST(req: NextRequest) {
   try {
@@ -43,6 +46,8 @@ export async function POST(req: NextRequest) {
       imageProfileId,
       templateVmid,
       vmDisplayName,
+      paymentToken: paymentTokenRaw,
+      txHash: txHashRaw,
     } = body as {
       serviceId?: string;
       desoUsername?: string;
@@ -53,7 +58,42 @@ export async function POST(req: NextRequest) {
       imageProfileId?: unknown;
       templateVmid?: unknown;
       vmDisplayName?: unknown;
+      paymentToken?: unknown;
+      txHash?: unknown;
     };
+    const paymentToken =
+      parsePaymentToken(paymentTokenRaw) === "DUSDC" ? "DUSDC" : "DESO";
+    const txHash =
+      typeof txHashRaw === "string" ? txHashRaw.trim() : "";
+    let paymentTxHash: string | undefined;
+    if (txHash) {
+      const payee = getDesoPaymentRecipientPublicKey();
+      if (!payee) {
+        return NextResponse.json(
+          { error: "Payment recipient not configured (DESO_PAYMENT_PUBLIC_KEY)" },
+          { status: 503 }
+        );
+      }
+      const paid = await lookupOnchainPaymentWithRetry(txHash);
+      if (!paid.ok) {
+        return NextResponse.json({ error: paid.reason }, { status: 400 });
+      }
+      if (paid.payment.senderPublicKey !== publicKey) {
+        return NextResponse.json(
+          { error: "Payment transaction was not sent by your account" },
+          { status: 400 }
+        );
+      }
+      if (paid.payment.token !== paymentToken) {
+        return NextResponse.json(
+          {
+            error: `Payment transaction used ${paid.payment.token}, expected ${paymentToken}`,
+          },
+          { status: 400 }
+        );
+      }
+      paymentTxHash = paid.payment.txHashHex;
+    }
 
     // Optional caller-supplied VM name — validate up-front so the eventual
     // Proxmox clone can't fail on a bad name deep inside finalizeProvision.
@@ -204,6 +244,9 @@ export async function POST(req: NextRequest) {
         ...orderSshFields,
         ...(Object.keys(cloneExtras).length > 0 ? cloneExtras : {}),
         ...vmNameExtras,
+        paymentProvider: "deso",
+        paymentToken,
+        ...(paymentTxHash ? { paymentTxHash } : {}),
       });
 
       after(() => {
@@ -235,6 +278,9 @@ export async function POST(req: NextRequest) {
       ...(normalizedExtra.length > 0 ? { extraDisksGb: normalizedExtra } : {}),
       ...orderSshFields,
       ...vmNameExtras,
+      paymentProvider: "deso",
+      paymentToken,
+      ...(paymentTxHash ? { paymentTxHash } : {}),
     });
 
     return NextResponse.json({
