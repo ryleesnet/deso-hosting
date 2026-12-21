@@ -2,6 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
+import {
+  ADMIN_FIELD,
+  AdminPageHeader,
+  AdminRadioGroup,
+} from "@/components/AdminUi";
 
 type LogLevel = "info" | "warn" | "error";
 type LogCategory =
@@ -175,83 +180,80 @@ export function AdminLogsPanel() {
   const filtersActive = Boolean(category || user || level || q);
 
   return (
-    <section id="admin-logs" className="scroll-mt-28 mt-16">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold">Logs</h2>
-          <p className="mt-2 max-w-3xl text-sm text-[var(--muted)] leading-relaxed">
-            Last {retentionDays} days of server warnings and errors, stored in
-            local daily files. Filter by customer (username or public key) and
-            failure type.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            setUser(userDraft.trim());
-            setQ(qDraft.trim());
-            setReloadNonce((n) => n + 1);
-          }}
-          disabled={loading}
-          className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-sm hover:bg-[var(--card)] disabled:opacity-50"
-        >
-          {loading ? "Loading…" : "Refresh"}
-        </button>
-      </div>
+    <section id="admin-logs">
+      <AdminPageHeader
+        title="Logs"
+        description={`Last ${retentionDays} days of server warnings and errors, stored in local daily files. Filter by customer (username or public key) and failure type.`}
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              setUser(userDraft.trim());
+              setQ(qDraft.trim());
+              setReloadNonce((n) => n + 1);
+            }}
+            disabled={loading}
+            className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-sm hover:bg-[var(--card)] disabled:opacity-50"
+          >
+            {loading ? "Loading…" : "Refresh"}
+          </button>
+        }
+      />
 
       <form
         onSubmit={applyTextFilters}
-        className="mt-4 grid gap-3 rounded-xl border border-[var(--card-border)] bg-[var(--card)]/40 p-4 sm:grid-cols-2 lg:grid-cols-4"
+        className="mt-5 space-y-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/40 p-4"
       >
-        <label className="block text-xs text-[var(--muted)]">
-          Failure type
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-sm text-[var(--foreground)]"
-          >
-            <option value="">All types</option>
-            {categories.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="block text-xs text-[var(--muted)]">
-          User
-          <input
-            type="text"
-            value={userDraft}
-            onChange={(e) => setUserDraft(e.target.value)}
-            placeholder="Username or public key"
-            className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 font-mono text-sm placeholder:font-sans"
-            spellCheck={false}
-          />
-        </label>
-        <label className="block text-xs text-[var(--muted)]">
-          Level
-          <select
-            value={level}
-            onChange={(e) => setLevel(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-sm text-[var(--foreground)]"
-          >
-            <option value="">Errors & warnings</option>
-            <option value="error">Errors only</option>
-            <option value="warn">Warnings only</option>
-          </select>
-        </label>
-        <label className="block text-xs text-[var(--muted)]">
-          Search
-          <input
-            type="search"
-            value={qDraft}
-            onChange={(e) => setQDraft(e.target.value)}
-            placeholder="Message, order ID, node…"
-            className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-sm"
-          />
-        </label>
-        <div className="flex flex-wrap items-end gap-2 sm:col-span-2 lg:col-span-4">
+        <AdminRadioGroup
+          name="log-level"
+          label="Level"
+          value={level}
+          onChange={setLevel}
+          options={[
+            { value: "", label: "Errors & warnings" },
+            { value: "error", label: "Errors only" },
+            { value: "warn", label: "Warnings only" },
+          ]}
+        />
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <label className="block text-xs text-[var(--muted)]">
+            Failure type
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className={`mt-1 ${ADMIN_FIELD}`}
+            >
+              <option value="">All types</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs text-[var(--muted)]">
+            User
+            <input
+              type="text"
+              value={userDraft}
+              onChange={(e) => setUserDraft(e.target.value)}
+              placeholder="Username or public key"
+              className={`mt-1 font-mono placeholder:font-sans ${ADMIN_FIELD}`}
+              spellCheck={false}
+            />
+          </label>
+          <label className="block text-xs text-[var(--muted)]">
+            Search
+            <input
+              type="search"
+              value={qDraft}
+              onChange={(e) => setQDraft(e.target.value)}
+              placeholder="Message, order ID, node…"
+              className={`mt-1 ${ADMIN_FIELD}`}
+            />
+          </label>
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
           <button
             type="submit"
             className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)]"

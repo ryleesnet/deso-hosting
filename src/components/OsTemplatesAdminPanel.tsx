@@ -134,11 +134,11 @@ export function OsTemplatesAdminPanel({ embedded = false }: { embedded?: boolean
   }
 
   return (
-    <section className={embedded ? "mt-6" : "mt-14 scroll-mt-28"} id={embedded ? undefined : "admin-host-os"}>
+    <section className={embedded ? "mt-0" : "mt-14 scroll-mt-28"} id={embedded ? undefined : "admin-host-os"}>
       {!embedded ? (
         <h2 className="text-xl font-semibold">OS templates (global)</h2>
       ) : (
-        <h3 className="text-sm font-semibold">OS templates (global)</h3>
+        <h3 className="text-lg font-semibold">OS images</h3>
       )}
       <p className="mt-2 max-w-3xl text-sm text-[var(--muted)] leading-relaxed">
         Name each cloud image customers can pick at checkout and when reinstalling.

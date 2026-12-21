@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
+import { AdminRadioGroup } from "@/components/AdminUi";
 
 type ProxmoxHostConfigState = {
   defaultCloneNode?: string;
@@ -119,13 +120,13 @@ export function ProxmoxHostConfigPanel({ embedded = false }: { embedded?: boolea
   }
 
   return (
-    <section className={embedded ? "mt-8" : "mt-12 scroll-mt-28"} id={embedded ? undefined : "admin-host-proxmox"}>
+    <section className={embedded ? "mt-0" : "mt-12 scroll-mt-28"} id={embedded ? undefined : "admin-host-proxmox"}>
       {!embedded ? (
         <h2 className="text-xl font-semibold">VM Creation Defaults</h2>
       ) : (
-        <h3 className="text-sm font-semibold">VM Creation Defaults</h3>
+        <h3 className="text-lg font-semibold">Proxmox defaults</h3>
       )}
-      <div className="mt-4 rounded-xl border border-[var(--card-border)] bg-[var(--card)]/50 p-4">
+      <div className="mt-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/50 p-4">
         <h3 className="text-sm font-semibold">Clone placement &amp; storage</h3>
         <p className="mt-2 text-xs text-[var(--muted)] leading-relaxed">
           Used when a VPS plan does not set its own Proxmox node. OS templates must
@@ -282,22 +283,23 @@ export function ProxmoxHostConfigPanel({ embedded = false }: { embedded?: boolea
                 </div>
               </div>
             </div>
-            <label className="flex cursor-pointer items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={autoPlace}
-                onChange={(e) => setAutoPlace(e.target.checked)}
-                className="mt-0.5"
+            <div>
+              <AdminRadioGroup
+                name="proxmox-placement"
+                label="New VM placement"
+                value={autoPlace ? "auto" : "pinned"}
+                onChange={(next) => setAutoPlace(next === "auto")}
+                options={[
+                  { value: "auto", label: "Auto-select cluster node" },
+                  { value: "pinned", label: "Pin to default clone node" },
+                ]}
               />
-              <span>
-                <span className="font-medium">Auto-select cluster node</span>
-                <span className="mt-0.5 block text-xs text-[var(--muted)]">
-                  When enabled, pick the online node with the most free RAM (requires
-                  shared storage for cross-node clones). When disabled, new VMs stay on
-                  the default clone node above.
-                </span>
-              </span>
-            </label>
+              <p className="mt-2 text-xs text-[var(--muted)]">
+                Auto-select picks the online node with the most free RAM (requires
+                shared storage for cross-node clones). Pinning keeps new VMs on the
+                default clone node above.
+              </p>
+            </div>
             <button
               type="button"
               disabled={saving}

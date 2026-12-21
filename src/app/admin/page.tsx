@@ -7,10 +7,30 @@ import { ServiceForm } from "@/components/ServiceForm";
 import { DeleteVpsConfirmationDialog } from "@/components/DeleteVpsConfirmationDialog";
 import { OsTemplatesAdminPanel } from "@/components/OsTemplatesAdminPanel";
 import { ProxmoxHostConfigPanel } from "@/components/ProxmoxHostConfigPanel";
-import { AdminSectionNav } from "@/components/AdminSectionNav";
+import {
+  AdminSectionNav,
+  adminHashFor,
+  parseAdminHash,
+  type AdminInfraView,
+  type AdminOrdersView,
+  type AdminSystemView,
+  type AdminTabId,
+} from "@/components/AdminSectionNav";
 import { AdminsAdminPanel } from "@/components/AdminsAdminPanel";
 import { AdminLogsPanel } from "@/components/AdminLogsPanel";
 import { AdminAccountingPanel } from "@/components/AdminAccountingPanel";
+import { AdminOverview } from "@/components/AdminOverview";
+import {
+  ADMIN_FIELD,
+  ADMIN_FIELD_SM,
+  AdminAlert,
+  AdminMenu,
+  AdminMenuItem,
+  AdminPageHeader,
+  AdminRadioGroup,
+  AdminStatusPill,
+  AdminSubnav,
+} from "@/components/AdminUi";
 import { formatDesoDisplay } from "@/lib/deso";
 import { formatUsdCents } from "@/lib/pricing";
 import { apiFetch } from "@/lib/api-client";
@@ -96,7 +116,14 @@ export default function AdminPage() {
   const [orderFilterNode, setOrderFilterNode] = useState("");
   /** "" = all except cancelled (default); "all" = include cancelled; else exact status */
   const [orderFilterStatus, setOrderFilterStatus] = useState<string>("");
-  const [orderFiltersOpen, setOrderFiltersOpen] = useState(false);
+  const [adminTab, setAdminTab] = useState<AdminTabId>("overview");
+  const [ordersView, setOrdersView] = useState<AdminOrdersView>("list");
+  const [infraView, setInfraView] = useState<AdminInfraView>("images");
+  const [systemView, setSystemView] = useState<AdminSystemView>("logs");
+  const [catalogueFilter, setCatalogueFilter] = useState<
+    "" | "public" | "testing" | "inactive"
+  >("");
+  const [akauntingOpen, setAkauntingOpen] = useState(0);
   const [orderCopyToast, setOrderCopyToast] = useState<{
     message: string;
     x: number;
@@ -157,6 +184,11 @@ export default function AdminPage() {
     return orders.filter((o) => {
       if (orderFilterStatus === "") {
         if (o.status === "cancelled") return false;
+      } else if (orderFilterStatus === "past_due") {
+        if (o.status === "cancelled") return false;
+        if (o.billing?.subscriptionStatus !== "past_due") return false;
+      } else if (orderFilterStatus === "needs_provision") {
+        if (o.status !== "pending" && o.status !== "provisioning") return false;
       } else if (orderFilterStatus !== "all" && o.status !== orderFilterStatus) {
         return false;
       }
@@ -209,6 +241,56 @@ export default function AdminPage() {
     setOrderFilterStatus("");
   }
 
+  const orderStatusCounts = useMemo(() => {
+    const counts = {
+      live: 0,
+      all: orders.length,
+      pending: 0,
+      provisioning: 0,
+      active: 0,
+      suspended: 0,
+      cancelled: 0,
+    };
+    for (const o of orders) {
+      if (o.status !== "cancelled") counts.live += 1;
+      if (o.status === "pending") counts.pending += 1;
+      else if (o.status === "provisioning") counts.provisioning += 1;
+      else if (o.status === "active") counts.active += 1;
+      else if (o.status === "suspended") counts.suspended += 1;
+      else if (o.status === "cancelled") counts.cancelled += 1;
+    }
+    return counts;
+  }, [orders]);
+
+  const orderNodes = useMemo(() => {
+    const nodes = new Set<string>();
+    for (const o of orders) {
+      const n = o.node?.trim();
+      if (n) nodes.add(n);
+    }
+    return [...nodes].sort((a, b) => a.localeCompare(b));
+  }, [orders]);
+
+  const pastDueCount = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status !== "cancelled" && o.billing?.subscriptionStatus === "past_due"
+      ).length,
+    [orders]
+  );
+
+  const pendingProvisionCount = orderStatusCounts.pending + orderStatusCounts.provisioning;
+
+  const filteredServices = useMemo(() => {
+    return services.filter((s) => {
+      if (catalogueFilter === "public") return s.active && !s.testing;
+      if (catalogueFilter === "testing") return s.testing === true;
+      if (catalogueFilter === "inactive") return !s.active;
+      return true;
+    });
+  }, [services, catalogueFilter]);
+
   const filteredPublicIps = useMemo(() => {
     return publicIps.filter((ip) => {
       if (ipFilterStatus && ip.status !== ipFilterStatus) return false;
@@ -252,8 +334,6 @@ export default function AdminPage() {
     !!ipFilterAddress.trim() ||
     !!ipFilterOrderId.trim() ||
     !!ipFilterVmid.trim();
-
-  const [ipFiltersOpen, setIpFiltersOpen] = useState(false);
 
   function clearIpFilters() {
     setIpFilterStatus("");
@@ -306,6 +386,81 @@ export default function AdminPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    const applyHash = () => {
+      const parsed = parseAdminHash(window.location.hash);
+      setAdminTab(parsed.tab);
+      setOrdersView(parsed.ordersView);
+      setInfraView(parsed.infraView);
+      setSystemView(parsed.systemView);
+    };
+    applyHash();
+    window.addEventListener("hashchange", applyHash);
+    return () => window.removeEventListener("hashchange", applyHash);
+  }, []);
+
+  useEffect(() => {
+    if (!user || !isAdmin) return;
+    let cancelled = false;
+    void apiFetch("/api/admin/accounting")
+      .then(async (r) => {
+        const data = (await r.json().catch(() => ({}))) as { openCount?: number };
+        if (!cancelled && r.ok && typeof data.openCount === "number") {
+          setAkauntingOpen(data.openCount);
+        }
+      })
+      .catch(() => {
+        /* badge is optional */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, isAdmin]);
+
+  function goAdmin(
+    tab: AdminTabId,
+    extra?: string,
+    filters?: {
+      orderStatus?: string;
+      ipStatus?: string;
+      catalogueFilter?: "" | "public" | "testing" | "inactive";
+    }
+  ) {
+    const next = {
+      tab,
+      ordersView: (tab === "orders" && extra === "import" ? "import" : "list") as AdminOrdersView,
+      infraView: (tab === "infra" && (extra === "proxmox" || extra === "ips" || extra === "images")
+        ? extra
+        : "images") as AdminInfraView,
+      systemView: (tab === "system" && extra === "admins" ? "admins" : "logs") as AdminSystemView,
+    };
+    setAdminTab(next.tab);
+    setOrdersView(next.ordersView);
+    setInfraView(next.infraView);
+    setSystemView(next.systemView);
+    if (filters?.orderStatus !== undefined) {
+      setOrderFilterStatus(filters.orderStatus);
+      setOrderFilterUserId("");
+      setOrderFilterVmid("");
+      setOrderFilterPublicIp("");
+      setOrderFilterNode("");
+    }
+    if (filters?.ipStatus !== undefined) {
+      setIpFilterStatus(filters.ipStatus);
+      setIpFilterUserId("");
+      setIpFilterAddress("");
+      setIpFilterOrderId("");
+      setIpFilterVmid("");
+    }
+    if (filters?.catalogueFilter !== undefined) {
+      setCatalogueFilter(filters.catalogueFilter);
+    }
+    const hash = adminHashFor(next);
+    if (window.location.hash !== hash) {
+      history.replaceState(null, "", hash);
+    }
+  }
 
   async function handleDelete(id: string) {
     if (!user || !confirm("Delete this service?")) return;
@@ -730,1326 +885,1302 @@ export default function AdminPage() {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-7xl px-4 py-16">
-        <div className="h-64 animate-pulse rounded-2xl bg-[var(--card)]" />
+      <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+        <div className="h-10 w-48 animate-pulse rounded-lg bg-[var(--card)]" />
+        <div className="mt-6 h-12 animate-pulse rounded-xl bg-[var(--card)]" />
+        <div className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="h-28 animate-pulse rounded-2xl bg-[var(--card)]" />
+          ))}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
-      <h1 className="text-3xl font-bold">Admin Panel</h1>
-      <p className="mt-2 text-[var(--muted)]">
-        Akaunting queue, orders, catalogue, host settings, logs, and access control
-      </p>
-
-      <AdminSectionNav />
-
-      <AdminAccountingPanel />
-
-      {/* Orders */}
-      <section id="admin-orders" className="scroll-mt-28 mt-10">
-        <h2 className="text-xl font-semibold">Orders</h2>
-        <p className="mt-2 max-w-4xl text-xs text-[var(--muted)] leading-relaxed">
-          OS images come from <strong className="font-medium text-[var(--foreground)]">OS templates (global)</strong>{" "}
-          in Firestore, then{" "}
-          <code className="rounded bg-[var(--card)] px-1 font-mono text-[10px]">TEMPLATE_CATALOG_JSON</code>.
-        </p>
-        {provisionError && (
-          <div className="mt-4 rounded-lg border border-red-500/50 bg-red-500/10 px-4 py-2 text-sm text-red-400">
-            {provisionError}
-            <button
-              onClick={() => setProvisionError(null)}
-              className="ml-2 underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-        {notifyError && (
-          <div className="mt-4 rounded-lg border border-red-500/50 bg-red-500/10 px-4 py-2 text-sm text-red-400">
-            {notifyError}
-            <button
-              onClick={() => setNotifyError(null)}
-              className="ml-2 underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-        {paypalRefundError && (
-          <div className="mt-4 rounded-lg border border-red-500/50 bg-red-500/10 px-4 py-2 text-sm text-red-400">
-            PayPal refund: {paypalRefundError}
-            <button
-              onClick={() => setPaypalRefundError(null)}
-              className="ml-2 underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-        {onchainRefundError && (
-          <div className="mt-4 rounded-lg border border-red-500/50 bg-red-500/10 px-4 py-2 text-sm text-red-400">
-            Refund: {onchainRefundError}
-            <button
-              onClick={() => setOnchainRefundError(null)}
-              className="ml-2 underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-        <p className="mt-2 text-xs text-[var(--muted)]">
-          Cancelled orders are hidden by default. Choose &quot;All statuses&quot; in the status
-          filter to include cancelled rows, or choose &quot;cancelled&quot; to show only those.
-        </p>
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-[var(--muted)]">
-            Showing {filteredOrders.length} of {orders.length} orders
+    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--accent)]">
+            Control plane
           </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {orderFiltersActive && (
-              <button
-                type="button"
-                onClick={clearOrderFilters}
-                className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-xs hover:bg-[var(--card)]"
-              >
-                Clear filters
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setOrderFiltersOpen((v) => !v)}
-              aria-expanded={orderFiltersOpen}
-              aria-controls="orders-filter-fields"
-              className="inline-flex items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)]/30 px-3 py-1.5 text-xs font-medium hover:bg-[var(--card)]"
-            >
-              <span className="text-[10px] text-[var(--muted)]" aria-hidden>
-                {orderFiltersOpen ? "▼" : "▶"}
-              </span>
-              Filters
-              {orderFiltersActive && (
-                <span className="rounded-full bg-[var(--accent)]/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--accent)]">
-                  Active
-                </span>
-              )}
-            </button>
-          </div>
+          <h1 className="mt-1 text-3xl font-bold tracking-tight">Admin</h1>
+          <p className="mt-1 text-sm text-[var(--muted)]">
+            Orders, billing, catalogue, host settings, and access
+          </p>
         </div>
-        <div className="mt-2 max-h-[31rem] overflow-auto rounded-2xl border border-[var(--card-border)]">
-          <table className="w-full min-w-[960px] text-sm">
-            <thead className="sticky top-0 z-10 bg-[var(--card)] shadow-[0_1px_0_var(--card-border)]">
-              <tr>
-                <th className="px-3 py-3 text-left font-medium min-w-[12rem]">User</th>
-                <th className="px-3 py-3 text-left font-medium">Last payment</th>
-                <th className="px-3 py-3 text-left font-medium">Expiration</th>
-                <th className="px-3 py-3 text-left font-medium">VMID</th>
-                <th className="px-3 py-3 text-left font-medium">Public IP</th>
-                <th className="px-3 py-3 text-left font-medium">Node</th>
-                <th className="px-3 py-3 text-left font-medium">Status</th>
-                <th className="px-3 py-3 text-left font-medium">Actions</th>
-              </tr>
-              {orderFiltersOpen && (
-                <tr
-                  id="orders-filter-fields"
-                  className="border-b border-[var(--card-border)]"
-                >
-                  <th className="px-3 py-2 align-bottom font-normal">
-                    <label className="sr-only" htmlFor="order-filter-user-id">
-                      Filter by user public key
+        <button
+          type="button"
+          onClick={() => loadData()}
+          className="self-start rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-sm hover:bg-[var(--card)] sm:self-auto"
+        >
+          Refresh data
+        </button>
+      </div>
+
+      <AdminSectionNav
+        tab={adminTab}
+        onTabChange={(tab) => goAdmin(tab)}
+        badges={{
+          orders: pendingProvisionCount + pastDueCount,
+          billing: akauntingOpen,
+        }}
+      />
+
+      <div className="mt-6">
+        {adminTab === "overview" ? (
+          <AdminOverview
+            orders={orders}
+            publicIps={publicIps}
+            services={services}
+            onGo={goAdmin}
+          />
+        ) : null}
+
+        {adminTab === "orders" ? (
+          <div>
+            <AdminPageHeader
+              title="Orders"
+              description="Manage live VPS orders, record payments, and import machines that already exist in Proxmox."
+            />
+            <AdminSubnav
+              value={ordersView}
+              onChange={(view) => goAdmin("orders", view === "import" ? "import" : undefined)}
+              items={[
+                { id: "list", label: "All orders" },
+                { id: "import", label: "Import existing VM" },
+              ]}
+            />
+
+            {ordersView === "list" ? (
+              <section id="admin-orders" className="mt-6">
+                {provisionError ? (
+                  <AdminAlert onDismiss={() => setProvisionError(null)}>{provisionError}</AdminAlert>
+                ) : null}
+                {notifyError ? (
+                  <AdminAlert onDismiss={() => setNotifyError(null)}>{notifyError}</AdminAlert>
+                ) : null}
+                {paypalRefundError ? (
+                  <AdminAlert onDismiss={() => setPaypalRefundError(null)}>
+                    PayPal refund: {paypalRefundError}
+                  </AdminAlert>
+                ) : null}
+                {onchainRefundError ? (
+                  <AdminAlert onDismiss={() => setOnchainRefundError(null)}>
+                    Refund: {onchainRefundError}
+                  </AdminAlert>
+                ) : null}
+
+                <div className="mt-4 space-y-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/40 p-4">
+                  <AdminRadioGroup
+                    name="order-status"
+                    label="Status"
+                    value={orderFilterStatus}
+                    onChange={setOrderFilterStatus}
+                    options={[
+                      { value: "", label: "Live", count: orderStatusCounts.live },
+                      { value: "all", label: "All", count: orderStatusCounts.all },
+                      { value: "needs_provision", label: "Needs provision", count: pendingProvisionCount },
+                      { value: "past_due", label: "Past due", count: pastDueCount },
+                      { value: "pending", label: "Pending", count: orderStatusCounts.pending },
+                      { value: "provisioning", label: "Provisioning", count: orderStatusCounts.provisioning },
+                      { value: "active", label: "Active", count: orderStatusCounts.active },
+                      { value: "suspended", label: "Suspended", count: orderStatusCounts.suspended },
+                      { value: "cancelled", label: "Cancelled", count: orderStatusCounts.cancelled },
+                    ]}
+                  />
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <label className="block text-xs text-[var(--muted)]">
+                      Customer
+                      <input
+                        id="order-filter-user-id"
+                        type="text"
+                        value={orderFilterUserId}
+                        onChange={(e) => setOrderFilterUserId(e.target.value)}
+                        placeholder="Username or public key"
+                        className={`mt-1 ${ADMIN_FIELD_SM}`}
+                      />
                     </label>
-                    <input
-                      id="order-filter-user-id"
-                      type="text"
-                      value={orderFilterUserId}
-                      onChange={(e) => setOrderFilterUserId(e.target.value)}
-                      placeholder="Username or public key"
-                      className="w-full min-w-[6rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 font-mono text-xs placeholder:font-sans"
-                      aria-label="Filter by DeSo username or public key"
-                    />
-                  </th>
-                  <th className="px-3 py-2 align-bottom font-normal" aria-hidden />
-                  <th className="px-3 py-2 align-bottom font-normal" aria-hidden />
-                  <th className="px-3 py-2 align-bottom font-normal">
-                    <label className="sr-only" htmlFor="order-filter-vmid">
-                      Filter by VMID
+                    <label className="block text-xs text-[var(--muted)]">
+                      VMID
+                      <input
+                        id="order-filter-vmid"
+                        type="text"
+                        inputMode="numeric"
+                        value={orderFilterVmid}
+                        onChange={(e) => setOrderFilterVmid(e.target.value)}
+                        placeholder="VMID"
+                        className={`mt-1 tabular-nums ${ADMIN_FIELD_SM}`}
+                      />
                     </label>
-                    <input
-                      id="order-filter-vmid"
-                      type="text"
-                      inputMode="numeric"
-                      value={orderFilterVmid}
-                      onChange={(e) => setOrderFilterVmid(e.target.value)}
-                      placeholder="VMID"
-                      className="w-full min-w-[3.5rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 font-mono text-xs tabular-nums placeholder:font-sans"
-                      aria-label="Filter by VMID substring"
-                    />
-                  </th>
-                  <th className="px-3 py-2 align-bottom font-normal">
-                    <label className="sr-only" htmlFor="order-filter-public-ip">
-                      Filter by public IP
+                    <label className="block text-xs text-[var(--muted)]">
+                      Public IP
+                      <input
+                        id="order-filter-public-ip"
+                        type="text"
+                        value={orderFilterPublicIp}
+                        onChange={(e) => setOrderFilterPublicIp(e.target.value)}
+                        placeholder="Public IP"
+                        className={`mt-1 font-mono ${ADMIN_FIELD_SM}`}
+                      />
                     </label>
-                    <input
-                      id="order-filter-public-ip"
-                      type="text"
-                      value={orderFilterPublicIp}
-                      onChange={(e) => setOrderFilterPublicIp(e.target.value)}
-                      placeholder="Public IP"
-                      className="w-full min-w-[6rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 font-mono text-xs placeholder:font-sans"
-                      aria-label="Filter by public IP substring"
-                    />
-                  </th>
-                  <th className="px-3 py-2 align-bottom font-normal">
-                    <label className="sr-only" htmlFor="order-filter-node">
-                      Filter by node
-                    </label>
-                    <input
-                      id="order-filter-node"
-                      type="text"
-                      value={orderFilterNode}
-                      onChange={(e) => setOrderFilterNode(e.target.value)}
-                      placeholder="Node"
-                      className="w-full min-w-[4rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-xs placeholder:font-sans"
-                      aria-label="Filter by node substring"
-                    />
-                  </th>
-                  <th className="px-3 py-2 align-bottom font-normal">
-                    <label className="sr-only" htmlFor="order-filter-status">
-                      Filter by status
-                    </label>
-                    <select
-                      id="order-filter-status"
-                      value={orderFilterStatus}
-                      onChange={(e) => setOrderFilterStatus(e.target.value)}
-                      className="w-full min-w-[9rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-xs"
-                      aria-label="Filter by order status"
-                    >
-                      <option value="">All (hide cancelled)</option>
-                      <option value="all">All statuses</option>
-                      <option value="pending">pending</option>
-                      <option value="provisioning">provisioning</option>
-                      <option value="active">active</option>
-                      <option value="suspended">suspended</option>
-                      <option value="cancelled">cancelled</option>
-                    </select>
-                  </th>
-                  <th className="px-3 py-2 align-bottom font-normal" aria-hidden />
-                </tr>
-              )}
-            </thead>
-            <tbody>
-              {orders.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="px-3 py-8 text-center text-[var(--muted)]">
-                    No orders.
-                  </td>
-                </tr>
-              ) : filteredOrders.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="px-3 py-8 text-center text-[var(--muted)]">
-                    No orders match the current filters.
-                  </td>
-                </tr>
-              ) : (
-                filteredOrders.map((o) => (
-                  <tr
-                    key={o.id}
-                    className="border-b border-[var(--card-border)] last:border-0"
-                  >
-                    <td className="px-3 py-3 text-sm align-top">
-                      {(() => {
-                        const handle = fmtDesoUsernameLabel(o.desoUsername);
-                        return (
-                          <button
-                            type="button"
-                            onClick={(e) =>
-                              void copyOrderAdminField(o.userId, "user public key", e)
-                            }
-                            className="cursor-pointer text-left underline-offset-2 hover:underline"
-                            title={
-                              handle
-                                ? `Copy public key (${o.userId})`
-                                : "Copy public key"
-                            }
-                          >
-                            {handle ?? (
-                              <span className="font-mono text-xs text-[var(--muted)]">
-                                {o.userId.slice(0, 16)}…
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })()}
-                    </td>
-                    <td className="px-3 py-3 text-xs whitespace-nowrap align-top">
-                      {fmtAdminBillingDate(o.billing?.lastPaymentAt)}
-                    </td>
-                    <td className="px-3 py-3 text-xs align-top">
-                      <span className="whitespace-nowrap">
-                        {fmtAdminBillingDate(o.billing?.nextPaymentAt)}
-                      </span>
-                      {o.billing?.subscriptionStatus === "past_due" ? (
-                        <span className="mt-0.5 block text-[10px] font-medium uppercase tracking-wide text-amber-400">
-                          Past due
-                        </span>
-                      ) : null}
-                    </td>
-                    <td className="px-3 py-3 tabular-nums">
-                      {o.vmid > 0 ? (
-                        <button
-                          type="button"
-                          onClick={(e) =>
-                            void copyOrderAdminField(String(o.vmid), "VMID", e)
-                          }
-                          className="cursor-pointer underline-offset-2 hover:underline"
-                          title="Copy VMID"
-                        >
-                          {o.vmid}
-                        </button>
-                      ) : (
-                        <span className="text-[var(--muted)]">-</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3 font-mono text-xs">
-                      {o.publicIpv4?.trim() ? (
-                        <button
-                          type="button"
-                          onClick={(e) =>
-                            void copyOrderAdminField(
-                              o.publicIpv4!,
-                              "public IP",
-                              e
-                            )
-                          }
-                          className="max-w-full cursor-pointer truncate text-left underline-offset-2 hover:underline"
-                          title="Copy public IP"
-                        >
-                          {o.publicIpv4}
-                        </button>
-                      ) : (
-                        <span className="text-[var(--muted)]">—</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3">
-                      {o.node?.trim() ? (
-                        <button
-                          type="button"
-                          onClick={(e) =>
-                            void copyOrderAdminField(o.node, "node name", e)
-                          }
-                          className="max-w-full cursor-pointer truncate text-left underline-offset-2 hover:underline"
-                          title="Copy Proxmox node name"
-                        >
-                          {o.node}
-                        </button>
-                      ) : (
-                        <span className="text-[var(--muted)]">—</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3">
-                      <span
-                        className={
-                          o.status === "active"
-                            ? "text-green-400"
-                            : o.status === "pending"
-                              ? "text-yellow-400"
-                              : o.status === "provisioning"
-                                ? "text-orange-400"
-                                : o.status === "suspended"
-                                  ? "text-amber-400"
-                                  : o.status === "cancelled"
-                                    ? "text-red-400"
-                                    : ""
-                        }
+                    <label className="block text-xs text-[var(--muted)]">
+                      Node
+                      <select
+                        id="order-filter-node"
+                        value={orderFilterNode}
+                        onChange={(e) => setOrderFilterNode(e.target.value)}
+                        className={`mt-1 ${ADMIN_FIELD_SM}`}
                       >
-                        {o.status}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3 align-top">
-                      <div className="flex flex-wrap items-center gap-2">
-                      {o.billing ? (
-                        <button
-                          type="button"
-                          onClick={() => openPaymentDialog(o.id)}
-                          className="rounded border border-[var(--accent)]/50 px-2 py-1 text-xs text-[var(--accent)] hover:bg-[var(--accent)]/10"
-                        >
-                          Record payment
-                        </button>
-                      ) : null}
-                      {o.billing?.subscriptionStatus === "past_due" ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleNotifyPastDue(o.id)}
-                          disabled={notifyBusy === o.id}
-                          className="rounded border border-amber-500/50 px-2 py-1 text-xs text-amber-400 hover:bg-amber-500/10 disabled:opacity-50"
-                        >
-                          {notifyBusy === o.id ? "Sending…" : "Notify past due"}
-                        </button>
-                      ) : null}
-                      {o.paymentProvider === "paypal" &&
-                      o.paypalSubscriptionId &&
-                      o.status !== "cancelled" ? (
-                        <button
-                          type="button"
-                          onClick={() => void handlePaypalRefund(o.id)}
-                          disabled={paypalRefundBusy === o.id}
-                          title={
-                            o.paypalPayerEmail
-                              ? `PayPal payer: ${o.paypalPayerEmail}`
-                              : "Full refund + cancel PayPal subscription + destroy VPS"
-                          }
-                          className="rounded border border-blue-500/50 px-2 py-1 text-xs text-blue-400 hover:bg-blue-500/10 disabled:opacity-50"
-                        >
-                          {paypalRefundBusy === o.id
-                            ? "Refunding…"
-                            : "Refund via PayPal"}
-                        </button>
-                      ) : null}
-                      {o.paymentProvider !== "paypal" &&
-                      o.paymentToken !== "PAYPAL" ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleOnchainRefund(o)}
-                          disabled={onchainRefundBusy === o.id}
-                          title="Refund the latest DeSo or dUSDC payment and destroy the VPS"
-                          className="rounded border border-blue-500/50 px-2 py-1 text-xs text-blue-400 hover:bg-blue-500/10 disabled:opacity-50"
-                        >
-                          {onchainRefundBusy === o.id
-                            ? "Refunding…"
-                            : o.paymentToken === "DUSDC"
-                              ? "Refund via dUSDC"
-                              : "Refund via DeSo"}
-                        </button>
-                      ) : null}
-                      {(o.status === "pending" || o.status === "provisioning") && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="number"
-                            placeholder="VMID"
-                            value={provisionVmid[o.id] || ""}
-                            onChange={(e) =>
-                              setProvisionVmid((p) => ({
-                                ...p,
-                                [o.id]: e.target.value,
-                              }))
-                            }
-                            className="w-20 rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-xs"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Node"
-                            value={provisionNode[o.id] || o.node || ""}
-                            onChange={(e) =>
-                              setProvisionNode((p) => ({
-                                ...p,
-                                [o.id]: e.target.value,
-                              }))
-                            }
-                            className="w-24 rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-xs"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleProvision(o.id)}
-                            disabled={provisioning === o.id}
-                            className="rounded bg-[var(--accent)] px-2 py-1 text-xs text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
+                        <option value="">All nodes</option>
+                        {orderNodes.map((node) => (
+                          <option key={node} value={node}>
+                            {node}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-[var(--muted)]">
+                      Showing {filteredOrders.length} of {orders.length} orders
+                    </p>
+                    {orderFiltersActive ? (
+                      <button
+                        type="button"
+                        onClick={clearOrderFilters}
+                        className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-xs hover:bg-[var(--card)]"
+                      >
+                        Clear filters
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="mt-4 max-h-[36rem] overflow-auto rounded-2xl border border-[var(--card-border)]">
+                  <table className="w-full min-w-[960px] text-sm">
+                    <thead className="sticky top-0 z-10 bg-[var(--card)] shadow-[0_1px_0_var(--card-border)]">
+                      <tr>
+                        <th className="px-3 py-3 text-left font-medium min-w-[12rem]">User</th>
+                        <th className="px-3 py-3 text-left font-medium">Last payment</th>
+                        <th className="px-3 py-3 text-left font-medium">Expiration</th>
+                        <th className="px-3 py-3 text-left font-medium">VMID</th>
+                        <th className="px-3 py-3 text-left font-medium">Public IP</th>
+                        <th className="px-3 py-3 text-left font-medium">Node</th>
+                        <th className="px-3 py-3 text-left font-medium">Status</th>
+                        <th className="px-3 py-3 text-left font-medium">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {orders.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-3 py-8 text-center text-[var(--muted)]">
+                            No orders.
+                          </td>
+                        </tr>
+                      ) : filteredOrders.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-3 py-8 text-center text-[var(--muted)]">
+                            No orders match the current filters.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredOrders.map((o) => (
+                          <tr
+                            key={o.id}
+                            className="border-b border-[var(--card-border)] last:border-0"
                           >
-                            {provisioning === o.id ? "..." : "Provision"}
-                          </button>
-                        </div>
-                      )}
-                      {o.status === "active" && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (
-                              !user ||
-                              !confirm(
-                                "Shut down this VM (ACPI) and mark the order suspended? The customer loses power/console until renewal or you resume."
-                              )
-                            ) {
-                              return;
-                            }
-                            setProvisionError(null);
-                            setOrderSuspendBusy(o.id);
-                            try {
-                              const res = await apiFetch("/api/admin/suspend-order", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({
-                                  orderId: o.id,
-                                }),
-                              });
-                              const data = await res.json().catch(() => ({}));
-                              if (!res.ok) {
-                                setProvisionError(
-                                  typeof data.error === "string"
-                                    ? data.error
-                                    : "Suspend failed"
+                            <td className="px-3 py-3 text-sm align-top">
+                              {(() => {
+                                const handle = fmtDesoUsernameLabel(o.desoUsername);
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={(e) =>
+                                      void copyOrderAdminField(o.userId, "user public key", e)
+                                    }
+                                    className="cursor-pointer text-left underline-offset-2 hover:underline"
+                                    title={
+                                      handle
+                                        ? `Copy public key (${o.userId})`
+                                        : "Copy public key"
+                                    }
+                                  >
+                                    {handle ?? (
+                                      <span className="font-mono text-xs text-[var(--muted)]">
+                                        {o.userId.slice(0, 16)}…
+                                      </span>
+                                    )}
+                                  </button>
                                 );
-                                return;
-                              }
-                              loadData();
-                            } finally {
-                              setOrderSuspendBusy(null);
-                            }
-                          }}
-                          disabled={
-                            orderSuspendBusy === o.id || provisioning === o.id
-                          }
-                          className="rounded border border-amber-500/50 px-2 py-1 text-xs text-amber-400 hover:bg-amber-500/10 disabled:opacity-50"
-                        >
-                          {orderSuspendBusy === o.id ? "..." : "Suspend"}
-                        </button>
+                              })()}
+                            </td>
+                            <td className="px-3 py-3 text-xs whitespace-nowrap align-top">
+                              {fmtAdminBillingDate(o.billing?.lastPaymentAt)}
+                            </td>
+                            <td className="px-3 py-3 text-xs align-top">
+                              <span className="whitespace-nowrap">
+                                {fmtAdminBillingDate(o.billing?.nextPaymentAt)}
+                              </span>
+                              {o.billing?.subscriptionStatus === "past_due" ? (
+                                <span className="mt-0.5 block text-[10px] font-medium uppercase tracking-wide text-amber-400">
+                                  Past due
+                                </span>
+                              ) : null}
+                            </td>
+                            <td className="px-3 py-3 tabular-nums">
+                              {o.vmid > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) =>
+                                    void copyOrderAdminField(String(o.vmid), "VMID", e)
+                                  }
+                                  className="cursor-pointer underline-offset-2 hover:underline"
+                                  title="Copy VMID"
+                                >
+                                  {o.vmid}
+                                </button>
+                              ) : (
+                                <span className="text-[var(--muted)]">-</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-3 font-mono text-xs">
+                              {o.publicIpv4?.trim() ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) =>
+                                    void copyOrderAdminField(o.publicIpv4!, "public IP", e)
+                                  }
+                                  className="max-w-full cursor-pointer truncate text-left underline-offset-2 hover:underline"
+                                  title="Copy public IP"
+                                >
+                                  {o.publicIpv4}
+                                </button>
+                              ) : (
+                                <span className="text-[var(--muted)]">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-3">
+                              {o.node?.trim() ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) =>
+                                    void copyOrderAdminField(o.node, "node name", e)
+                                  }
+                                  className="max-w-full cursor-pointer truncate text-left underline-offset-2 hover:underline"
+                                  title="Copy Proxmox node name"
+                                >
+                                  {o.node}
+                                </button>
+                              ) : (
+                                <span className="text-[var(--muted)]">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-3">
+                              <AdminStatusPill status={o.status} />
+                            </td>
+                            <td className="px-3 py-3 align-top">
+                              <div className="flex flex-col items-start gap-2">
+                                {(o.status === "pending" || o.status === "provisioning") && (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <input
+                                      type="number"
+                                      placeholder="VMID"
+                                      value={provisionVmid[o.id] || ""}
+                                      onChange={(e) =>
+                                        setProvisionVmid((p) => ({
+                                          ...p,
+                                          [o.id]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-20 rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-xs"
+                                    />
+                                    <input
+                                      type="text"
+                                      placeholder="Node"
+                                      value={provisionNode[o.id] || o.node || ""}
+                                      onChange={(e) =>
+                                        setProvisionNode((p) => ({
+                                          ...p,
+                                          [o.id]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-24 rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-xs"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleProvision(o.id)}
+                                      disabled={provisioning === o.id}
+                                      className="rounded bg-[var(--accent)] px-2 py-1 text-xs text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
+                                    >
+                                      {provisioning === o.id ? "..." : "Provision"}
+                                    </button>
+                                  </div>
+                                )}
+                                <AdminMenu>
+                                  {o.billing ? (
+                                    <AdminMenuItem
+                                      tone="accent"
+                                      onClick={() => openPaymentDialog(o.id)}
+                                    >
+                                      Record payment
+                                    </AdminMenuItem>
+                                  ) : null}
+                                  {o.billing?.subscriptionStatus === "past_due" ? (
+                                    <AdminMenuItem
+                                      tone="warn"
+                                      disabled={notifyBusy === o.id}
+                                      onClick={() => void handleNotifyPastDue(o.id)}
+                                    >
+                                      {notifyBusy === o.id ? "Sending…" : "Notify past due"}
+                                    </AdminMenuItem>
+                                  ) : null}
+                                  {o.paymentProvider === "paypal" &&
+                                  o.paypalSubscriptionId &&
+                                  o.status !== "cancelled" ? (
+                                    <AdminMenuItem
+                                      disabled={paypalRefundBusy === o.id}
+                                      onClick={() => void handlePaypalRefund(o.id)}
+                                    >
+                                      {paypalRefundBusy === o.id
+                                        ? "Refunding…"
+                                        : "Refund via PayPal"}
+                                    </AdminMenuItem>
+                                  ) : null}
+                                  {o.paymentProvider !== "paypal" &&
+                                  o.paymentToken !== "PAYPAL" ? (
+                                    <AdminMenuItem
+                                      disabled={onchainRefundBusy === o.id}
+                                      onClick={() => void handleOnchainRefund(o)}
+                                    >
+                                      {onchainRefundBusy === o.id
+                                        ? "Refunding…"
+                                        : o.paymentToken === "DUSDC"
+                                          ? "Refund via dUSDC"
+                                          : "Refund via DeSo"}
+                                    </AdminMenuItem>
+                                  ) : null}
+                                  {o.status === "active" ? (
+                                    <AdminMenuItem
+                                      tone="warn"
+                                      disabled={
+                                        orderSuspendBusy === o.id || provisioning === o.id
+                                      }
+                                      onClick={async () => {
+                                        if (
+                                          !user ||
+                                          !confirm(
+                                            "Shut down this VM (ACPI) and mark the order suspended? The customer loses power/console until renewal or you resume."
+                                          )
+                                        ) {
+                                          return;
+                                        }
+                                        setProvisionError(null);
+                                        setOrderSuspendBusy(o.id);
+                                        try {
+                                          const res = await apiFetch("/api/admin/suspend-order", {
+                                            method: "POST",
+                                            headers: { "Content-Type": "application/json" },
+                                            body: JSON.stringify({
+                                              orderId: o.id,
+                                            }),
+                                          });
+                                          const data = await res.json().catch(() => ({}));
+                                          if (!res.ok) {
+                                            setProvisionError(
+                                              typeof data.error === "string"
+                                                ? data.error
+                                                : "Suspend failed"
+                                            );
+                                            return;
+                                          }
+                                          loadData();
+                                        } finally {
+                                          setOrderSuspendBusy(null);
+                                        }
+                                      }}
+                                    >
+                                      {orderSuspendBusy === o.id ? "Suspending…" : "Suspend"}
+                                    </AdminMenuItem>
+                                  ) : null}
+                                  {o.status === "suspended" ? (
+                                    <AdminMenuItem
+                                      disabled={orderSuspendBusy === o.id}
+                                      onClick={async () => {
+                                        if (
+                                          !user ||
+                                          !confirm(
+                                            "Mark this order active and start the VM (if it is provisioned)? Billing status is unchanged."
+                                          )
+                                        ) {
+                                          return;
+                                        }
+                                        setProvisionError(null);
+                                        setOrderSuspendBusy(o.id);
+                                        try {
+                                          const res = await apiFetch("/api/admin/resume-order", {
+                                            method: "POST",
+                                            headers: { "Content-Type": "application/json" },
+                                            body: JSON.stringify({
+                                              orderId: o.id,
+                                            }),
+                                          });
+                                          const data = await res.json().catch(() => ({}));
+                                          if (!res.ok) {
+                                            setProvisionError(
+                                              typeof data.error === "string"
+                                                ? data.error
+                                                : "Resume failed"
+                                            );
+                                            return;
+                                          }
+                                          loadData();
+                                        } finally {
+                                          setOrderSuspendBusy(null);
+                                        }
+                                      }}
+                                    >
+                                      {orderSuspendBusy === o.id ? "Resuming…" : "Resume"}
+                                    </AdminMenuItem>
+                                  ) : null}
+                                  {(o.status === "active" ||
+                                    o.status === "pending" ||
+                                    o.status === "provisioning" ||
+                                    o.status === "suspended") && (
+                                    <AdminMenuItem
+                                      tone="danger"
+                                      onClick={() => {
+                                        if (!user) return;
+                                        adminDeleteOrderRef.current = o.id;
+                                        adminDeleteDialogRef.current?.showModal();
+                                      }}
+                                    >
+                                      Delete VPS
+                                    </AdminMenuItem>
+                                  )}
+                                </AdminMenu>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
                       )}
-                      {o.status === "suspended" && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (
-                              !user ||
-                              !confirm(
-                                "Mark this order active and start the VM (if it is provisioned)? Billing status is unchanged."
-                              )
-                            ) {
-                              return;
-                            }
-                            setProvisionError(null);
-                            setOrderSuspendBusy(o.id);
-                            try {
-                              const res = await apiFetch("/api/admin/resume-order", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({
-                                  orderId: o.id,
-                                }),
-                              });
-                              const data = await res.json().catch(() => ({}));
-                              if (!res.ok) {
-                                setProvisionError(
-                                  typeof data.error === "string"
-                                    ? data.error
-                                    : "Resume failed"
-                                );
-                                return;
-                              }
-                              loadData();
-                            } finally {
-                              setOrderSuspendBusy(null);
-                            }
-                          }}
-                          disabled={orderSuspendBusy === o.id}
-                          className="rounded border border-green-500/50 px-2 py-1 text-xs text-green-400 hover:bg-green-500/10 disabled:opacity-50"
-                        >
-                          {orderSuspendBusy === o.id ? "..." : "Resume"}
-                        </button>
-                      )}
-                      {(o.status === "active" ||
-                        o.status === "pending" ||
-                        o.status === "provisioning" ||
-                        o.status === "suspended") && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!user) return;
-                            adminDeleteOrderRef.current = o.id;
-                            adminDeleteDialogRef.current?.showModal();
-                          }}
-                          className="rounded border border-red-500/50 px-2 py-1 text-xs text-red-400 hover:bg-red-500/10"
-                        >
-                          Delete
-                        </button>
-                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            ) : (
+              <section
+                id="admin-import"
+                className="mt-6 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6"
+              >
+                <h3 className="text-lg font-semibold">Import existing VM</h3>
+                <p className="mt-2 text-sm text-[var(--muted)]">
+                  Creates an <span className="font-medium text-[var(--foreground)]">active</span> order and
+                  subscription linked to a VM that already exists in Proxmox — no clone and no cloud-init
+                  changes. Required besides the fields below:{" "}
+                  <span className="font-medium text-[var(--foreground)]">service plan</span>{" "}
+                  (pricing / specs) and{" "}
+                  <span className="font-medium text-[var(--foreground)]">Proxmox node</span> (same host
+                  name you use in the orders table).
+                </p>
+                <form onSubmit={handleImportExistingVm} className="mt-6 space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium text-[var(--foreground)]">
+                      Customer DeSo public key <span className="text-red-400">*</span>
+                    </label>
+                    <textarea
+                      value={importUserId}
+                      onChange={(e) => setImportUserId(e.target.value)}
+                      rows={3}
+                      required
+                      className={`mt-1 font-mono text-xs ${ADMIN_FIELD}`}
+                      placeholder="BC1YL…"
+                    />
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--foreground)]">
+                        Service plan <span className="text-red-400">*</span>
+                      </label>
+                      <select
+                        value={importServiceId}
+                        onChange={(e) => setImportServiceId(e.target.value)}
+                        required
+                        className={`mt-1 ${ADMIN_FIELD}`}
+                      >
+                        <option value="">Select…</option>
+                        {services.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                            {!s.active ? " (inactive)" : ""} ({formatUsdCents(s.priceUsdCents ?? 0)}/mo)
+                          </option>
+                        ))}
+                      </select>
+                      {services.length === 0 ? (
+                        <p className="mt-1 text-xs text-amber-400">Add a service under Catalogue first.</p>
+                      ) : null}
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--foreground)]">
+                        Proxmox node <span className="text-red-400">*</span>
+                      </label>
+                      <input
+                        value={importNode}
+                        onChange={(e) => setImportNode(e.target.value)}
+                        required
+                        className={`mt-1 font-mono ${ADMIN_FIELD}`}
+                        placeholder="pve01"
+                        list="admin-known-nodes"
+                      />
+                      <datalist id="admin-known-nodes">
+                        {orderNodes.map((node) => (
+                          <option key={node} value={node} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--foreground)]">
+                        VMID <span className="text-red-400">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={importVmid}
+                        onChange={(e) => setImportVmid(e.target.value)}
+                        required
+                        className={`mt-1 font-mono ${ADMIN_FIELD}`}
+                        placeholder="5002"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--foreground)]">
+                        Last payment date <span className="text-red-400">*</span>
+                      </label>
+                      <input
+                        type="date"
+                        value={importLastPayment}
+                        onChange={(e) => setImportLastPayment(e.target.value)}
+                        required
+                        className={`mt-1 ${ADMIN_FIELD}`}
+                      />
+                      <p className="mt-1 text-xs text-[var(--muted)]">
+                        Next renewal defaults to one calendar month after this if you leave the next field
+                        empty.
+                      </p>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-[var(--foreground)]">
+                      Next payment date <span className="text-[var(--muted)]">(optional)</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={importNextPayment}
+                      onChange={(e) => setImportNextPayment(e.target.value)}
+                      className={`mt-1 ${ADMIN_FIELD}`}
+                    />
+                  </div>
+                  <details className="rounded-lg border border-[var(--card-border)] bg-[var(--background)]/40 p-4">
+                    <summary className="cursor-pointer text-sm font-medium text-[var(--foreground)]">
+                      Optional: public IP, extra disks, login, SSH
+                    </summary>
+                    <div className="mt-4 space-y-4">
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--muted)]">
+                          Public IPv4
+                        </label>
+                        <input
+                          value={importPublicIp}
+                          onChange={(e) => setImportPublicIp(e.target.value)}
+                          className={`mt-1 font-mono ${ADMIN_FIELD}`}
+                          placeholder="If in pool, we try to mark the row assigned"
+                        />
                       </div>
-                    </td>
-                  </tr>
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--muted)]">
+                          Extra data disks (GB, comma-separated — affects billed add-ons)
+                        </label>
+                        <input
+                          value={importExtraDisks}
+                          onChange={(e) => setImportExtraDisks(e.target.value)}
+                          className={`mt-1 font-mono ${ADMIN_FIELD}`}
+                          placeholder="e.g. 50, 100"
+                        />
+                      </div>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--muted)]">
+                            VM login username (dashboard)
+                          </label>
+                          <input
+                            value={importLoginUser}
+                            onChange={(e) => setImportLoginUser(e.target.value)}
+                            className={`mt-1 ${ADMIN_FIELD}`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--muted)]">
+                            VM login password (stored like other orders)
+                          </label>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={importLoginPass}
+                            onChange={(e) => setImportLoginPass(e.target.value)}
+                            className={`mt-1 ${ADMIN_FIELD}`}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--muted)]">
+                          SSH public key(s), one per line (optional; not pushed to Proxmox by this form)
+                        </label>
+                        <textarea
+                          value={importSshKeys}
+                          onChange={(e) => setImportSshKeys(e.target.value)}
+                          rows={3}
+                          className={`mt-1 font-mono text-xs ${ADMIN_FIELD}`}
+                        />
+                      </div>
+                    </div>
+                  </details>
+                  {importErr ? (
+                    <p className="text-sm text-red-400" role="alert">
+                      {importErr}
+                    </p>
+                  ) : null}
+                  {importResult ? (
+                    <div className="rounded-lg border border-green-500/40 bg-green-500/10 px-3 py-2 text-sm text-green-300">
+                      <p className="font-medium">Order created</p>
+                      <p className="mt-1 font-mono text-xs break-all">{importResult.orderId}</p>
+                      {importResult.hints.map((h) => (
+                        <p key={h} className="mt-2 text-xs text-amber-200/95">
+                          {h}
+                        </p>
+                      ))}
+                    </div>
+                  ) : null}
+                  <button
+                    type="submit"
+                    disabled={importBusy}
+                    className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
+                  >
+                    {importBusy ? "Creating…" : "Create order + subscription"}
+                  </button>
+                </form>
+              </section>
+            )}
+          </div>
+        ) : null}
+
+        {adminTab === "billing" ? <AdminAccountingPanel /> : null}
+
+        {adminTab === "catalogue" ? (
+          <section id="admin-services">
+            <AdminPageHeader
+              title="VPS catalogue"
+              description="Plans customers can order. Testing SKUs stay visible to admins only."
+              actions={
+                <button
+                  onClick={() => {
+                    setShowForm(true);
+                    setEditingId(null);
+                  }}
+                  className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)]"
+                >
+                  Add service
+                </button>
+              }
+            />
+
+            <div className="mt-5">
+              <AdminRadioGroup
+                name="catalogue-filter"
+                label="Show"
+                value={catalogueFilter}
+                onChange={setCatalogueFilter}
+                options={[
+                  { value: "", label: "All", count: services.length },
+                  {
+                    value: "public",
+                    label: "Public",
+                    count: services.filter((s) => s.active && !s.testing).length,
+                  },
+                  {
+                    value: "testing",
+                    label: "Testing",
+                    count: services.filter((s) => s.testing).length,
+                  },
+                  {
+                    value: "inactive",
+                    label: "Inactive",
+                    count: services.filter((s) => !s.active).length,
+                  },
+                ]}
+              />
+            </div>
+
+            {showForm && (
+              <ServiceForm
+                service={editingId ? services.find((s) => s.id === editingId) : undefined}
+                onClose={() => {
+                  setShowForm(false);
+                  setEditingId(null);
+                  loadData();
+                }}
+              />
+            )}
+
+            <div className="mt-6 grid gap-4 lg:grid-cols-2">
+              {filteredServices.length === 0 ? (
+                <p className="text-sm text-[var(--muted)]">No services match this filter.</p>
+              ) : (
+                filteredServices.map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex flex-col gap-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-semibold">{s.name}</h3>
+                        {!s.active && (
+                          <span className="rounded-full border border-[var(--card-border)] bg-[var(--background)]/40 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                            Inactive
+                          </span>
+                        )}
+                        {s.testing && (
+                          <span
+                            className="rounded-full border border-purple-500/40 bg-purple-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-purple-200"
+                            title="Testing plan — hidden from the public catalog and non-admin checkout."
+                          >
+                            Testing · admins only
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-sm text-[var(--muted)]">{s.description}</p>
+                      <p className="mt-3 text-sm">
+                        {s.vcpu} vCPU · {s.ram / 1024} GB Memory · {s.storage} GB
+                      </p>
+                      <p className="mt-1 text-sm">
+                        <span className="text-[var(--accent)]">
+                          {formatUsdCents(s.priceUsdCents ?? 0)}/mo
+                        </span>
+                        <span className="text-[var(--muted)]">
+                          {" "}
+                          (~{formatDesoDisplay(s.pricePreviewNanos ?? s.priceNanos ?? 0)} DESO)
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => {
+                          setEditingId(s.id);
+                          setShowForm(true);
+                        }}
+                        className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-sm hover:bg-[var(--card)]"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        onClick={() => handleDelete(s.id)}
+                        className="rounded-lg border border-red-500/50 px-3 py-1.5 text-sm text-red-400 hover:bg-red-500/10"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
                 ))
               )}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          </section>
+        ) : null}
 
-        <dialog
-          ref={paymentDialogRef}
-          aria-labelledby="admin-record-payment-title"
-          className="fixed left-1/2 top-1/2 z-50 m-0 max-h-[90vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-6 text-[var(--foreground)] shadow-xl backdrop:bg-black/50"
-          onClose={() => {
-            setPaymentOrderId(null);
-            setPaymentError(null);
-            setPaymentBusy(false);
-          }}
-        >
-          <div className="flex flex-col gap-4">
-            <div>
-              <p id="admin-record-payment-title" className="text-lg font-semibold">
-                Record manual payment
-              </p>
-              <p className="mt-2 text-sm text-[var(--muted)]">
-                Marks the subscription as paid off-chain and extends the billing cycle.
-                Suspended VPS orders are reactivated when payment is recorded.
-              </p>
-            </div>
-            <div>
-              <label
-                htmlFor="admin-payment-date"
-                className="block text-xs text-[var(--muted)]"
-              >
-                Payment date
-              </label>
-              <input
-                id="admin-payment-date"
-                type="date"
-                value={paymentDate}
-                onChange={(e) => setPaymentDate(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm"
-                disabled={paymentBusy}
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="admin-payment-months"
-                className="block text-xs text-[var(--muted)]"
-              >
-                Months covered
-              </label>
-              <select
-                id="admin-payment-months"
-                value={paymentMonths}
-                onChange={(e) => setPaymentMonths(parseInt(e.target.value, 10))}
-                className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm"
-                disabled={paymentBusy}
-              >
-                <option value={1}>1 month</option>
-                <option value={2}>2 months</option>
-                <option value={3}>3 months</option>
-              </select>
-              <p className="mt-1 text-xs text-[var(--muted)]">
-                Expiration is the payment date plus the months selected above.
-              </p>
-            </div>
-            {paymentError ? (
-              <p className="text-sm text-red-400" role="alert">
-                {paymentError}
-              </p>
-            ) : null}
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button
-                type="button"
-                className="rounded-lg border border-[var(--card-border)] px-4 py-2 text-sm hover:bg-[var(--background)]"
-                onClick={() => paymentDialogRef.current?.close()}
-                disabled={paymentBusy}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
-                onClick={() => void submitManualPayment()}
-                disabled={paymentBusy || !paymentDate.trim()}
-              >
-                {paymentBusy ? "Saving…" : "Record payment"}
-              </button>
-            </div>
-          </div>
-        </dialog>
-      </section>
-
-      {/* Import existing VM (production / manual onboarding) */}
-      <section id="admin-import" className="scroll-mt-28 mt-16 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6">
-        <h2 className="text-xl font-semibold">Import existing VM (customer)</h2>
-        <p className="mt-2 text-sm text-[var(--muted)]">
-          Creates an <span className="font-medium text-[var(--foreground)]">active</span> order and
-          subscription linked to a VM that already exists in Proxmox — no clone and no cloud-init
-          changes. Required besides the fields below:{" "}
-          <span className="font-medium text-[var(--foreground)]">
-            service plan
-          </span>{" "}
-          (pricing / specs) and{" "}
-          <span className="font-medium text-[var(--foreground)]">Proxmox node</span> (same host
-          name you use in the orders table).
-        </p>
-        <form onSubmit={handleImportExistingVm} className="mt-6 space-y-4">
+        {adminTab === "infra" ? (
           <div>
-            <label className="block text-sm font-medium text-[var(--foreground)]">
-              Customer DeSo public key <span className="text-red-400">*</span>
-            </label>
-            <textarea
-              value={importUserId}
-              onChange={(e) => setImportUserId(e.target.value)}
-              rows={3}
-              required
-              className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 font-mono text-xs"
-              placeholder="BC1YL…"
+            <AdminPageHeader
+              title="Infrastructure"
+              description="OS images, Proxmox defaults, and the public IP pool used when provisioning guests."
             />
+            <AdminSubnav
+              value={infraView}
+              onChange={(view) => goAdmin("infra", view === "images" ? undefined : view)}
+              items={[
+                { id: "images", label: "OS images" },
+                { id: "proxmox", label: "Proxmox" },
+                { id: "ips", label: "Public IPs" },
+              ]}
+            />
+
+            {infraView === "images" ? (
+              <div className="mt-6">
+                <OsTemplatesAdminPanel embedded />
+              </div>
+            ) : null}
+            {infraView === "proxmox" ? (
+              <div className="mt-6">
+                <ProxmoxHostConfigPanel embedded />
+              </div>
+            ) : null}
+            {infraView === "ips" ? (
+              <section id="admin-ips" className="mt-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <h3 className="text-lg font-semibold">Public IP addresses</h3>
+                  <button
+                    type="button"
+                    onClick={() => void reloadPublicIps()}
+                    disabled={ipListRefreshing}
+                    className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-sm hover:bg-[var(--card)] disabled:opacity-50"
+                  >
+                    {ipListRefreshing ? "Refreshing…" : "Refresh pool"}
+                  </button>
+                </div>
+                <p className="mt-2 text-sm text-[var(--muted)]">
+                  Firestore <code className="rounded bg-[var(--card)] px-1">public_ips</code> —
+                  edit status, order, user, and VM ID. Clearing optional fields removes them from the document.
+                </p>
+                <PublicIpPoolConfigPanel publicKey={user.publicKey} />
+                {publicIpError ? (
+                  <AdminAlert onDismiss={() => setPublicIpError(null)}>{publicIpError}</AdminAlert>
+                ) : null}
+                <div className="mt-4 space-y-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/40 p-4">
+                  <AdminRadioGroup
+                    name="ip-status"
+                    label="Status"
+                    value={ipFilterStatus}
+                    onChange={setIpFilterStatus}
+                    options={[
+                      { value: "", label: "All", count: publicIps.length },
+                      {
+                        value: "available",
+                        label: "Available",
+                        count: publicIps.filter((ip) => ip.status === "available").length,
+                      },
+                      {
+                        value: "assigned",
+                        label: "Assigned",
+                        count: publicIps.filter((ip) => ip.status === "assigned").length,
+                      },
+                      {
+                        value: "reserved",
+                        label: "Reserved",
+                        count: publicIps.filter((ip) => ip.status === "reserved").length,
+                      },
+                    ]}
+                  />
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <label className="block text-xs text-[var(--muted)]">
+                      Address
+                      <input
+                        id="ip-filter-address"
+                        type="text"
+                        value={ipFilterAddress}
+                        onChange={(e) => setIpFilterAddress(e.target.value)}
+                        placeholder="IP address"
+                        className={`mt-1 font-mono ${ADMIN_FIELD_SM}`}
+                      />
+                    </label>
+                    <label className="block text-xs text-[var(--muted)]">
+                      Order ID
+                      <input
+                        id="ip-filter-orderid"
+                        type="text"
+                        value={ipFilterOrderId}
+                        onChange={(e) => setIpFilterOrderId(e.target.value)}
+                        placeholder="Order ID"
+                        className={`mt-1 font-mono ${ADMIN_FIELD_SM}`}
+                      />
+                    </label>
+                    <label className="block text-xs text-[var(--muted)]">
+                      Public key
+                      <input
+                        id="ip-filter-userid"
+                        type="text"
+                        value={ipFilterUserId}
+                        onChange={(e) => setIpFilterUserId(e.target.value)}
+                        placeholder="Public key"
+                        className={`mt-1 font-mono ${ADMIN_FIELD_SM}`}
+                      />
+                    </label>
+                    <label className="block text-xs text-[var(--muted)]">
+                      VMID
+                      <input
+                        id="ip-filter-vmid"
+                        type="text"
+                        inputMode="numeric"
+                        value={ipFilterVmid}
+                        onChange={(e) => setIpFilterVmid(e.target.value)}
+                        placeholder="VMID"
+                        className={`mt-1 tabular-nums ${ADMIN_FIELD_SM}`}
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-[var(--muted)]">
+                      Showing {filteredPublicIps.length} of {publicIps.length} addresses
+                    </p>
+                    {ipFiltersActive ? (
+                      <button
+                        type="button"
+                        onClick={clearIpFilters}
+                        className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-xs hover:bg-[var(--card)]"
+                      >
+                        Clear filters
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="mt-4 max-h-[31rem] overflow-auto rounded-2xl border border-[var(--card-border)]">
+                  <table className="w-full min-w-[720px] text-sm">
+                    <thead className="sticky top-0 z-10 bg-[var(--card)] shadow-[0_1px_0_var(--card-border)]">
+                      <tr>
+                        <th className="px-3 py-3 text-left font-medium">Address</th>
+                        <th className="px-3 py-3 text-left font-medium">Status</th>
+                        <th className="px-3 py-3 text-left font-medium">Order ID</th>
+                        <th className="px-3 py-3 text-left font-medium">User ID</th>
+                        <th className="px-3 py-3 text-left font-medium">VMID</th>
+                        <th className="px-3 py-3 text-left font-medium">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {publicIps.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-3 py-8 text-center text-[var(--muted)]">
+                            No IP rows loaded (empty pool or not seeded). Use{" "}
+                            <code className="rounded bg-[var(--card)] px-1">npm run db:seed-public-ips</code>{" "}
+                            to seed addresses.
+                          </td>
+                        </tr>
+                      ) : filteredPublicIps.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-3 py-8 text-center text-[var(--muted)]">
+                            No addresses match the current filters.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredPublicIps.map((ip) => {
+                          const isRowEdit = editingIp === ip.address;
+                          return (
+                            <tr
+                              key={ip.address}
+                              className="border-b border-[var(--card-border)] last:border-0"
+                            >
+                              <td className="px-3 py-2 font-mono text-xs">
+                                <button
+                                  type="button"
+                                  onClick={(e) =>
+                                    void copyOrderAdminField(ip.address, "IP address", e)
+                                  }
+                                  className="max-w-full cursor-pointer truncate text-left underline-offset-2 hover:underline"
+                                  title="Copy IP address"
+                                >
+                                  {ip.address}
+                                </button>
+                              </td>
+                              <td className="px-3 py-2">
+                                {isRowEdit && ipDraft ? (
+                                  <select
+                                    value={ipDraft.status}
+                                    onChange={(e) =>
+                                      setIpDraft((d) =>
+                                        d ? { ...d, status: e.target.value } : d
+                                      )
+                                    }
+                                    className="w-full min-w-[8rem] rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-xs"
+                                  >
+                                    <option value="available">available</option>
+                                    <option value="assigned">assigned</option>
+                                    <option value="reserved">reserved</option>
+                                  </select>
+                                ) : (
+                                  <AdminStatusPill status={ip.status} />
+                                )}
+                              </td>
+                              <td className="px-3 py-2">
+                                {isRowEdit && ipDraft ? (
+                                  <input
+                                    type="text"
+                                    value={ipDraft.orderId}
+                                    onChange={(e) =>
+                                      setIpDraft((d) =>
+                                        d ? { ...d, orderId: e.target.value } : d
+                                      )
+                                    }
+                                    placeholder="order id"
+                                    className="w-full min-w-[6rem] rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 font-mono text-xs"
+                                  />
+                                ) : ip.orderId?.trim() ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) =>
+                                      void copyOrderAdminField(ip.orderId!, "order ID", e)
+                                    }
+                                    className="max-w-full cursor-pointer truncate text-left font-mono text-xs text-[var(--muted)] underline-offset-2 hover:underline"
+                                    title="Copy full order ID"
+                                  >
+                                    {ip.orderId.length > 12
+                                      ? `${ip.orderId.slice(0, 12)}…`
+                                      : ip.orderId}
+                                  </button>
+                                ) : (
+                                  <span className="font-mono text-xs text-[var(--muted)]">—</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2">
+                                {isRowEdit && ipDraft ? (
+                                  <input
+                                    type="text"
+                                    value={ipDraft.userId}
+                                    onChange={(e) =>
+                                      setIpDraft((d) =>
+                                        d ? { ...d, userId: e.target.value } : d
+                                      )
+                                    }
+                                    placeholder="DeSo public key"
+                                    className="w-full min-w-[8rem] rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 font-mono text-xs"
+                                  />
+                                ) : ip.userId?.trim() ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) =>
+                                      void copyOrderAdminField(
+                                        ip.userId!,
+                                        "user public key",
+                                        e
+                                      )
+                                    }
+                                    className="max-w-full cursor-pointer truncate text-left font-mono text-xs text-[var(--muted)] underline-offset-2 hover:underline"
+                                    title="Copy full user public key"
+                                  >
+                                    {ip.userId.slice(0, 14)}…
+                                  </button>
+                                ) : (
+                                  <span className="font-mono text-xs text-[var(--muted)]">—</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2">
+                                {isRowEdit && ipDraft ? (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={ipDraft.vmid}
+                                    onChange={(e) =>
+                                      setIpDraft((d) =>
+                                        d ? { ...d, vmid: e.target.value } : d
+                                      )
+                                    }
+                                    placeholder="vmid"
+                                    className="w-20 rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-xs"
+                                  />
+                                ) : ip.vmid != null && ip.vmid > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) =>
+                                      void copyOrderAdminField(String(ip.vmid), "VMID", e)
+                                    }
+                                    className="cursor-pointer tabular-nums underline-offset-2 hover:underline"
+                                    title="Copy VMID"
+                                  >
+                                    {ip.vmid}
+                                  </button>
+                                ) : (
+                                  <span className="tabular-nums text-[var(--muted)]">—</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2">
+                                {isRowEdit ? (
+                                  <div className="flex flex-wrap gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={ipSaving === ip.address}
+                                      onClick={async () => {
+                                        if (!user || !ipDraft) return;
+                                        setPublicIpError(null);
+                                        setIpSaving(ip.address);
+                                        try {
+                                          const res = await apiFetch(
+                                            "/api/admin/public-ips",
+                                            {
+                                              method: "PATCH",
+                                              headers: {
+                                                "Content-Type": "application/json",
+                                              },
+                                              body: JSON.stringify({
+                                                address: ip.address,
+                                                status: ipDraft.status,
+                                                orderId: ipDraft.orderId.trim(),
+                                                userId: ipDraft.userId.trim(),
+                                                vmid:
+                                                  ipDraft.vmid.trim() === ""
+                                                    ? null
+                                                    : ipDraft.vmid,
+                                              }),
+                                            }
+                                          );
+                                          const data = await res.json().catch(() => ({}));
+                                          if (!res.ok) {
+                                            setPublicIpError(
+                                              typeof data.error === "string"
+                                                ? data.error
+                                                : "Update failed"
+                                            );
+                                            return;
+                                          }
+                                          setEditingIp(null);
+                                          setIpDraft(null);
+                                          loadData();
+                                        } finally {
+                                          setIpSaving(null);
+                                        }
+                                      }}
+                                      className="rounded bg-[var(--accent)] px-2 py-1 text-xs font-medium text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
+                                    >
+                                      {ipSaving === ip.address ? "Saving…" : "Save"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={ipSaving === ip.address}
+                                      onClick={() => {
+                                        setEditingIp(null);
+                                        setIpDraft(null);
+                                        setPublicIpError(null);
+                                      }}
+                                      className="rounded border border-[var(--card-border)] px-2 py-1 text-xs hover:bg-[var(--card)]"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingIp(ip.address);
+                                      setIpDraft({
+                                        status: ip.status || "available",
+                                        orderId: ip.orderId ?? "",
+                                        userId: ip.userId ?? "",
+                                        vmid:
+                                          ip.vmid != null && ip.vmid > 0
+                                            ? String(ip.vmid)
+                                            : "",
+                                      });
+                                      setPublicIpError(null);
+                                    }}
+                                    className="rounded border border-[var(--card-border)] px-2 py-1 text-xs hover:bg-[var(--card)]"
+                                  >
+                                    Edit
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            ) : null}
           </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="block text-sm font-medium text-[var(--foreground)]">
-                Service plan <span className="text-red-400">*</span>
-              </label>
-              <select
-                value={importServiceId}
-                onChange={(e) => setImportServiceId(e.target.value)}
-                required
-                className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm"
-              >
-                <option value="">Select…</option>
-                {services.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                    {!s.active ? " (inactive)" : ""} ({formatUsdCents(s.priceUsdCents ?? 0)}/mo)
-                  </option>
-                ))}
-              </select>
-              {services.length === 0 ? (
-                <p className="mt-1 text-xs text-amber-400">Add a service under VPS Services first.</p>
-              ) : null}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-[var(--foreground)]">
-                Proxmox node <span className="text-red-400">*</span>
-              </label>
-              <input
-                value={importNode}
-                onChange={(e) => setImportNode(e.target.value)}
-                required
-                className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 font-mono text-sm"
-                placeholder="pve01"
-              />
+        ) : null}
+
+        {adminTab === "system" ? (
+          <div>
+            <AdminPageHeader
+              title="System"
+              description="Server logs and who can open this admin panel."
+            />
+            <AdminSubnav
+              value={systemView}
+              onChange={(view) => goAdmin("system", view === "admins" ? "admins" : undefined)}
+              items={[
+                { id: "logs", label: "Logs" },
+                { id: "admins", label: "Administrators" },
+              ]}
+            />
+            <div className="mt-6">
+              {systemView === "logs" ? <AdminLogsPanel /> : <AdminsAdminPanel />}
             </div>
           </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="block text-sm font-medium text-[var(--foreground)]">
-                VMID <span className="text-red-400">*</span>
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={importVmid}
-                onChange={(e) => setImportVmid(e.target.value)}
-                required
-                className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 font-mono text-sm"
-                placeholder="5002"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-[var(--foreground)]">
-                Last payment date <span className="text-red-400">*</span>
-              </label>
-              <input
-                type="date"
-                value={importLastPayment}
-                onChange={(e) => setImportLastPayment(e.target.value)}
-                required
-                className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm"
-              />
-              <p className="mt-1 text-xs text-[var(--muted)]">
-                Next renewal defaults to one calendar month after this if you leave the next field
-                empty.
-              </p>
-            </div>
+        ) : null}
+      </div>
+
+      <dialog
+        ref={paymentDialogRef}
+        aria-labelledby="admin-record-payment-title"
+        className="fixed left-1/2 top-1/2 z-50 m-0 max-h-[90vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-6 text-[var(--foreground)] shadow-xl backdrop:bg-black/50"
+        onClose={() => {
+          setPaymentOrderId(null);
+          setPaymentError(null);
+          setPaymentBusy(false);
+        }}
+      >
+        <div className="flex flex-col gap-4">
+          <div>
+            <p id="admin-record-payment-title" className="text-lg font-semibold">
+              Record manual payment
+            </p>
+            <p className="mt-2 text-sm text-[var(--muted)]">
+              Marks the subscription as paid off-chain and extends the billing cycle.
+              Suspended VPS orders are reactivated when payment is recorded.
+            </p>
           </div>
           <div>
-            <label className="block text-sm font-medium text-[var(--foreground)]">
-              Next payment date <span className="text-[var(--muted)]">(optional)</span>
+            <label
+              htmlFor="admin-payment-date"
+              className="block text-xs text-[var(--muted)]"
+            >
+              Payment date
             </label>
             <input
+              id="admin-payment-date"
               type="date"
-              value={importNextPayment}
-              onChange={(e) => setImportNextPayment(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm"
+              value={paymentDate}
+              onChange={(e) => setPaymentDate(e.target.value)}
+              className={`mt-1 ${ADMIN_FIELD}`}
+              disabled={paymentBusy}
             />
           </div>
-          <details className="rounded-lg border border-[var(--card-border)] bg-[var(--background)]/40 p-4">
-            <summary className="cursor-pointer text-sm font-medium text-[var(--foreground)]">
-              Optional: public IP, extra disks, login, SSH
-            </summary>
-            <div className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-[var(--muted)]">
-                  Public IPv4
-                </label>
-                <input
-                  value={importPublicIp}
-                  onChange={(e) => setImportPublicIp(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 font-mono text-sm"
-                  placeholder="If in pool, we try to mark the row assigned"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[var(--muted)]">
-                  Extra data disks (GB, comma-separated — affects billed add-ons)
-                </label>
-                <input
-                  value={importExtraDisks}
-                  onChange={(e) => setImportExtraDisks(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 font-mono text-sm"
-                  placeholder="e.g. 50, 100"
-                />
-              </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium text-[var(--muted)]">
-                    VM login username (dashboard)
-                  </label>
-                  <input
-                    value={importLoginUser}
-                    onChange={(e) => setImportLoginUser(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[var(--muted)]">
-                    VM login password (stored like other orders)
-                  </label>
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    value={importLoginPass}
-                    onChange={(e) => setImportLoginPass(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[var(--muted)]">
-                  SSH public key(s), one per line (optional; not pushed to Proxmox by this form)
-                </label>
-                <textarea
-                  value={importSshKeys}
-                  onChange={(e) => setImportSshKeys(e.target.value)}
-                  rows={3}
-                  className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 font-mono text-xs"
-                />
-              </div>
-            </div>
-          </details>
-          {importErr ? (
+          <AdminRadioGroup
+            name="admin-payment-months"
+            label="Months covered"
+            value={String(paymentMonths) as "1" | "2" | "3"}
+            onChange={(next) => setPaymentMonths(parseInt(next, 10))}
+            options={[
+              { value: "1", label: "1 month" },
+              { value: "2", label: "2 months" },
+              { value: "3", label: "3 months" },
+            ]}
+          />
+          <p className="text-xs text-[var(--muted)]">
+            Expiration is the payment date plus the months selected above.
+          </p>
+          {paymentError ? (
             <p className="text-sm text-red-400" role="alert">
-              {importErr}
+              {paymentError}
             </p>
           ) : null}
-          {importResult ? (
-            <div className="rounded-lg border border-green-500/40 bg-green-500/10 px-3 py-2 text-sm text-green-300">
-              <p className="font-medium">Order created</p>
-              <p className="mt-1 font-mono text-xs break-all">{importResult.orderId}</p>
-              {importResult.hints.map((h) => (
-                <p key={h} className="mt-2 text-xs text-amber-200/95">
-                  {h}
-                </p>
-              ))}
-            </div>
-          ) : null}
-          <button
-            type="submit"
-            disabled={importBusy}
-            className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
-          >
-            {importBusy ? "Creating…" : "Create order + subscription"}
-          </button>
-        </form>
-      </section>
-
-      {/* Services */}
-      <section id="admin-services" className="scroll-mt-28 mt-16">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h2 className="text-xl font-semibold">VPS Services</h2>
-          </div>
-          <button
-            onClick={() => { setShowForm(true); setEditingId(null); }}
-            className="shrink-0 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)]"
-          >
-            Add Service
-          </button>
-        </div>
-
-        {showForm && (
-          <ServiceForm
-            service={editingId ? services.find((s) => s.id === editingId) : undefined}
-            onClose={() => { setShowForm(false); setEditingId(null); loadData(); }}
-          />
-        )}
-
-        <div className="mt-6 space-y-4">
-          {services.map((s) => (
-            <div
-              key={s.id}
-              className="flex flex-col gap-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-semibold">{s.name}</h3>
-                  {!s.active && (
-                    <span className="rounded-full border border-[var(--card-border)] bg-[var(--background)]/40 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                      Inactive
-                    </span>
-                  )}
-                  {s.testing && (
-                    <span
-                      className="rounded-full border border-purple-500/40 bg-purple-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-purple-200"
-                      title="Testing plan — hidden from the public catalog and non-admin checkout."
-                    >
-                      Testing · admins only
-                    </span>
-                  )}
-                </div>
-                <p className="text-sm text-[var(--muted)]">{s.description}</p>
-                <p className="mt-2 text-sm">
-                  {s.vcpu} vCPU · {s.ram / 1024} GB Memory · {s.storage} GB
-                </p>
-                <p className="mt-1 text-sm">
-                  <span className="text-[var(--accent)]">
-                    {formatUsdCents(s.priceUsdCents ?? 0)}/mo
-                  </span>
-                  <span className="text-[var(--muted)]">
-                    {" "}
-                    (~{formatDesoDisplay(s.pricePreviewNanos ?? s.priceNanos ?? 0)} DESO)
-                  </span>
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => { setEditingId(s.id); setShowForm(true); }}
-                  className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-sm hover:bg-[var(--card)]"
-                >
-                  Edit
-                </button>
-                <button
-                  onClick={() => handleDelete(s.id)}
-                  className="rounded-lg border border-red-500/50 px-3 py-1.5 text-sm text-red-400 hover:bg-red-500/10"
-                >
-                  Delete
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section id="admin-host" className="scroll-mt-28 mt-16">
-        <h2 className="text-xl font-semibold">Host configuration</h2>
-        <p className="mt-2 max-w-3xl text-sm text-[var(--muted)] leading-relaxed">
-          Global OS images and Proxmox defaults used when provisioning new VPS guests.
-        </p>
-        <OsTemplatesAdminPanel embedded />
-        <ProxmoxHostConfigPanel embedded />
-      </section>
-
-      {/* Public IP pool */}
-      <section id="admin-ips" className="scroll-mt-28 mt-16">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <h2 className="text-xl font-semibold">Public IP Addresses</h2>
-          <button
-            type="button"
-            onClick={() => void reloadPublicIps()}
-            disabled={ipListRefreshing}
-            className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-sm hover:bg-[var(--card)] disabled:opacity-50"
-          >
-            {ipListRefreshing ? "Refreshing…" : "Refresh pool"}
-          </button>
-        </div>
-        <p className="mt-2 text-sm text-[var(--muted)]">
-          Firestore <code className="rounded bg-[var(--card)] px-1">public_ips</code> —
-          edit status, order, user, and VM ID. Clearing optional fields removes them from the document.
-        </p>
-        <PublicIpPoolConfigPanel publicKey={user.publicKey} />
-        {publicIpError && (
-          <div className="mt-4 rounded-lg border border-red-500/50 bg-red-500/10 px-4 py-2 text-sm text-red-400">
-            {publicIpError}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <button
               type="button"
-              onClick={() => setPublicIpError(null)}
-              className="ml-2 underline"
+              className="rounded-lg border border-[var(--card-border)] px-4 py-2 text-sm hover:bg-[var(--background)]"
+              onClick={() => paymentDialogRef.current?.close()}
+              disabled={paymentBusy}
             >
-              Dismiss
+              Cancel
             </button>
-          </div>
-        )}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-[var(--muted)]">
-            Showing {filteredPublicIps.length} of {publicIps.length} addresses
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {ipFiltersActive && (
-              <button
-                type="button"
-                onClick={clearIpFilters}
-                className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-xs hover:bg-[var(--card)]"
-              >
-                Clear filters
-              </button>
-            )}
             <button
               type="button"
-              onClick={() => setIpFiltersOpen((v) => !v)}
-              aria-expanded={ipFiltersOpen}
-              aria-controls="public-ip-filter-fields"
-              className="inline-flex items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)]/30 px-3 py-1.5 text-xs font-medium hover:bg-[var(--card)]"
+              className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
+              onClick={() => void submitManualPayment()}
+              disabled={paymentBusy || !paymentDate.trim()}
             >
-              <span className="text-[10px] text-[var(--muted)]" aria-hidden>
-                {ipFiltersOpen ? "▼" : "▶"}
-              </span>
-              Filters
-              {ipFiltersActive && (
-                <span className="rounded-full bg-[var(--accent)]/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--accent)]">
-                  Active
-                </span>
-              )}
+              {paymentBusy ? "Saving…" : "Record payment"}
             </button>
           </div>
         </div>
-        <div className="mt-2 max-h-[31rem] overflow-auto rounded-2xl border border-[var(--card-border)]">
-          <table className="w-full min-w-[720px] text-sm">
-            <thead className="sticky top-0 z-10 bg-[var(--card)] shadow-[0_1px_0_var(--card-border)]">
-              <tr>
-                <th className="px-3 py-3 text-left font-medium">Address</th>
-                <th className="px-3 py-3 text-left font-medium">Status</th>
-                <th className="px-3 py-3 text-left font-medium">Order ID</th>
-                <th className="px-3 py-3 text-left font-medium">User ID</th>
-                <th className="px-3 py-3 text-left font-medium">VMID</th>
-                <th className="px-3 py-3 text-left font-medium">Actions</th>
-              </tr>
-              {ipFiltersOpen && (
-                <tr
-                  id="public-ip-filter-fields"
-                  className="border-b border-[var(--card-border)]"
-                >
-                <th className="px-3 py-2 align-bottom font-normal">
-                  <label className="sr-only" htmlFor="ip-filter-address">
-                    Filter by IP address
-                  </label>
-                  <input
-                    id="ip-filter-address"
-                    type="text"
-                    value={ipFilterAddress}
-                    onChange={(e) => setIpFilterAddress(e.target.value)}
-                    placeholder="IP Address"
-                    className="w-full min-w-[6rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 font-mono text-xs placeholder:font-sans"
-                    aria-label="Filter by IP address substring"
-                  />
-                </th>
-                <th className="px-3 py-2 align-bottom font-normal">
-                  <label className="sr-only" htmlFor="ip-filter-status">
-                    Filter by status
-                  </label>
-                  <select
-                    id="ip-filter-status"
-                    value={ipFilterStatus}
-                    onChange={(e) => setIpFilterStatus(e.target.value)}
-                    className="w-full min-w-[8rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-xs"
-                    aria-label="Filter by status"
-                  >
-                    <option value="">All</option>
-                    <option value="available">available</option>
-                    <option value="assigned">assigned</option>
-                    <option value="reserved">reserved</option>
-                  </select>
-                </th>
-                <th className="px-3 py-2 align-bottom font-normal">
-                  <label className="sr-only" htmlFor="ip-filter-orderid">
-                    Filter by OrderID
-                  </label>
-                  <input
-                    id="ip-filter-orderid"
-                    type="text"
-                    value={ipFilterOrderId}
-                    onChange={(e) => setIpFilterOrderId(e.target.value)}
-                    placeholder="OrderID"
-                    className="w-full min-w-[6rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 font-mono text-xs placeholder:font-sans"
-                    aria-label="Filter by OrderID substring"
-                  />
-                </th>
-                <th className="px-3 py-2 align-bottom font-normal">
-                  <label className="sr-only" htmlFor="ip-filter-userid">
-                    Filter by PublicKey
-                  </label>
-                  <input
-                    id="ip-filter-userid"
-                    type="text"
-                    value={ipFilterUserId}
-                    onChange={(e) => setIpFilterUserId(e.target.value)}
-                    placeholder="PublicKey"
-                    className="w-full min-w-[6rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 font-mono text-xs placeholder:font-sans"
-                    aria-label="Filter by PublicKey substring"
-                  />
-                </th>
-                <th className="px-3 py-2 align-bottom font-normal">
-                  <label className="sr-only" htmlFor="ip-filter-vmid">
-                    Filter by VMID
-                  </label>
-                  <input
-                    id="ip-filter-vmid"
-                    type="text"
-                    inputMode="numeric"
-                    value={ipFilterVmid}
-                    onChange={(e) => setIpFilterVmid(e.target.value)}
-                    placeholder="VMID"
-                    className="w-full min-w-[3.5rem] rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 font-mono text-xs tabular-nums placeholder:font-sans"
-                    aria-label="Filter by VMID substring"
-                  />
-                </th>
-                <th className="px-3 py-2 align-bottom font-normal" aria-hidden />
-                </tr>
-              )}
-            </thead>
-            <tbody>
-              {publicIps.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-3 py-8 text-center text-[var(--muted)]">
-                    No IP rows loaded (empty pool or not seeded). Use{" "}
-                    <code className="rounded bg-[var(--card)] px-1">npm run db:seed-public-ips</code>{" "}
-                    to seed addresses.
-                  </td>
-                </tr>
-              ) : filteredPublicIps.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-3 py-8 text-center text-[var(--muted)]">
-                    No addresses match the current filters.
-                  </td>
-                </tr>
-              ) : (
-                filteredPublicIps.map((ip) => {
-                  const isRowEdit = editingIp === ip.address;
-                  return (
-                    <tr
-                      key={ip.address}
-                      className="border-b border-[var(--card-border)] last:border-0"
-                    >
-                      <td className="px-3 py-2 font-mono text-xs">
-                        <button
-                          type="button"
-                          onClick={(e) =>
-                            void copyOrderAdminField(ip.address, "IP address", e)
-                          }
-                          className="max-w-full cursor-pointer truncate text-left underline-offset-2 hover:underline"
-                          title="Copy IP address"
-                        >
-                          {ip.address}
-                        </button>
-                      </td>
-                      <td className="px-3 py-2">
-                        {isRowEdit && ipDraft ? (
-                          <select
-                            value={ipDraft.status}
-                            onChange={(e) =>
-                              setIpDraft((d) =>
-                                d ? { ...d, status: e.target.value } : d
-                              )
-                            }
-                            className="w-full min-w-[8rem] rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-xs"
-                          >
-                            <option value="available">available</option>
-                            <option value="assigned">assigned</option>
-                            <option value="reserved">reserved</option>
-                          </select>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={(e) =>
-                              void copyOrderAdminField(ip.status, "status", e)
-                            }
-                            className={`cursor-pointer underline-offset-2 hover:underline ${
-                              ip.status === "available"
-                                ? "text-green-400"
-                                : ip.status === "assigned"
-                                  ? "text-[var(--accent)]"
-                                  : "text-yellow-400"
-                            }`}
-                            title="Copy status"
-                          >
-                            {ip.status}
-                          </button>
-                        )}
-                      </td>
-                      <td className="px-3 py-2">
-                        {isRowEdit && ipDraft ? (
-                          <input
-                            type="text"
-                            value={ipDraft.orderId}
-                            onChange={(e) =>
-                              setIpDraft((d) =>
-                                d ? { ...d, orderId: e.target.value } : d
-                              )
-                            }
-                            placeholder="order id"
-                            className="w-full min-w-[6rem] rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 font-mono text-xs"
-                          />
-                        ) : ip.orderId?.trim() ? (
-                          <button
-                            type="button"
-                            onClick={(e) =>
-                              void copyOrderAdminField(ip.orderId!, "order ID", e)
-                            }
-                            className="max-w-full cursor-pointer truncate text-left font-mono text-xs text-[var(--muted)] underline-offset-2 hover:underline"
-                            title="Copy full order ID"
-                          >
-                            {ip.orderId.length > 12
-                              ? `${ip.orderId.slice(0, 12)}…`
-                              : ip.orderId}
-                          </button>
-                        ) : (
-                          <span className="font-mono text-xs text-[var(--muted)]">—</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2">
-                        {isRowEdit && ipDraft ? (
-                          <input
-                            type="text"
-                            value={ipDraft.userId}
-                            onChange={(e) =>
-                              setIpDraft((d) =>
-                                d ? { ...d, userId: e.target.value } : d
-                              )
-                            }
-                            placeholder="DeSo public key"
-                            className="w-full min-w-[8rem] rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 font-mono text-xs"
-                          />
-                        ) : ip.userId?.trim() ? (
-                          <button
-                            type="button"
-                            onClick={(e) =>
-                              void copyOrderAdminField(
-                                ip.userId!,
-                                "user public key",
-                                e
-                              )
-                            }
-                            className="max-w-full cursor-pointer truncate text-left font-mono text-xs text-[var(--muted)] underline-offset-2 hover:underline"
-                            title="Copy full user public key"
-                          >
-                            {ip.userId.slice(0, 14)}…
-                          </button>
-                        ) : (
-                          <span className="font-mono text-xs text-[var(--muted)]">—</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2">
-                        {isRowEdit && ipDraft ? (
-                          <input
-                            type="number"
-                            min={0}
-                            value={ipDraft.vmid}
-                            onChange={(e) =>
-                              setIpDraft((d) =>
-                                d ? { ...d, vmid: e.target.value } : d
-                              )
-                            }
-                            placeholder="vmid"
-                            className="w-20 rounded border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-xs"
-                          />
-                        ) : ip.vmid != null && ip.vmid > 0 ? (
-                          <button
-                            type="button"
-                            onClick={(e) =>
-                              void copyOrderAdminField(String(ip.vmid), "VMID", e)
-                            }
-                            className="cursor-pointer tabular-nums underline-offset-2 hover:underline"
-                            title="Copy VMID"
-                          >
-                            {ip.vmid}
-                          </button>
-                        ) : (
-                          <span className="tabular-nums text-[var(--muted)]">—</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2">
-                        {isRowEdit ? (
-                          <div className="flex flex-wrap gap-1">
-                            <button
-                              type="button"
-                              disabled={ipSaving === ip.address}
-                              onClick={async () => {
-                                if (!user || !ipDraft) return;
-                                setPublicIpError(null);
-                                setIpSaving(ip.address);
-                                try {
-                                  const res = await apiFetch(
-                                    "/api/admin/public-ips",
-                                    {
-                                      method: "PATCH",
-                                      headers: {
-                                        "Content-Type": "application/json",
-                                      },
-                                      body: JSON.stringify({
-                                        address: ip.address,
-                                        status: ipDraft.status,
-                                        orderId: ipDraft.orderId.trim(),
-                                        userId: ipDraft.userId.trim(),
-                                        vmid:
-                                          ipDraft.vmid.trim() === ""
-                                            ? null
-                                            : ipDraft.vmid,
-                                      }),
-                                    }
-                                  );
-                                  const data = await res.json().catch(() => ({}));
-                                  if (!res.ok) {
-                                    setPublicIpError(
-                                      typeof data.error === "string"
-                                        ? data.error
-                                        : "Update failed"
-                                    );
-                                    return;
-                                  }
-                                  setEditingIp(null);
-                                  setIpDraft(null);
-                                  loadData();
-                                } finally {
-                                  setIpSaving(null);
-                                }
-                              }}
-                              className="rounded bg-[var(--accent)] px-2 py-1 text-xs font-medium text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
-                            >
-                              {ipSaving === ip.address ? "Saving…" : "Save"}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={ipSaving === ip.address}
-                              onClick={() => {
-                                setEditingIp(null);
-                                setIpDraft(null);
-                                setPublicIpError(null);
-                              }}
-                              className="rounded border border-[var(--card-border)] px-2 py-1 text-xs hover:bg-[var(--card)]"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingIp(ip.address);
-                              setIpDraft({
-                                status: ip.status || "available",
-                                orderId: ip.orderId ?? "",
-                                userId: ip.userId ?? "",
-                                vmid:
-                                  ip.vmid != null && ip.vmid > 0
-                                    ? String(ip.vmid)
-                                    : "",
-                              });
-                              setPublicIpError(null);
-                            }}
-                            className="rounded border border-[var(--card-border)] px-2 py-1 text-xs hover:bg-[var(--card)]"
-                          >
-                            Edit
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <AdminLogsPanel />
-
-      <AdminsAdminPanel />
+      </dialog>
 
       {user ? (
         <DeleteVpsConfirmationDialog
@@ -2169,7 +2300,7 @@ function PublicIpPoolConfigPanel({ publicKey }: { publicKey: string }) {
   }
 
   return (
-    <div className="mt-4 rounded-xl border border-[var(--card-border)] bg-[var(--card)]/50 p-4">
+    <div className="mt-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/50 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-semibold">Pool routing config</h3>
         <span className="text-xs text-[var(--muted)]">

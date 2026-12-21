@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { apiFetch } from "@/lib/api-client";
 import { formatUsdCents } from "@/lib/pricing";
+import {
+  ADMIN_FIELD,
+  AdminPageHeader,
+  AdminRadioGroup,
+} from "@/components/AdminUi";
 
 type AccountingKind = "order" | "renewal" | "manual";
 type AccountingMethod = "DeSo" | "dUSDC" | "PayPal" | "Manual";
@@ -267,83 +272,80 @@ export function AdminAccountingPanel() {
   }
 
   return (
-    <section id="admin-accounting" className="scroll-mt-28 mt-10">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold">Akaunting</h2>
-          <p className="mt-2 max-w-3xl text-sm text-[var(--muted)] leading-relaxed">
-            Payments waiting to be entered in Akaunting. Mark one complete and it
-            leaves this list. Search still finds entered payments by customer,
-            order, VM, IP, or transaction.
+    <section id="admin-accounting">
+      <AdminPageHeader
+        title="Akaunting"
+        description="Payments waiting to be entered in Akaunting. Mark one complete and it leaves this list. Search still finds entered payments by customer, order, VM, IP, or transaction."
+        actions={
+          <p className="rounded-full border border-[var(--card-border)] bg-[var(--card)]/50 px-3 py-1 text-sm text-[var(--muted)]">
+            <span className="font-medium text-[var(--foreground)]">{openCount}</span> to enter
           </p>
-        </div>
-        <p className="text-sm text-[var(--muted)]">
-          <span className="font-medium text-[var(--foreground)]">{openCount}</span>{" "}
-          to enter
-        </p>
-      </div>
+        }
+      />
 
       <form
         onSubmit={(e) => {
           e.preventDefault();
           setQ(qDraft.trim());
         }}
-        className="mt-4 flex flex-wrap items-end gap-3"
+        className="mt-5 space-y-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/40 p-4"
       >
-        <label className="block min-w-[16rem] flex-1 text-xs text-[var(--muted)]">
-          Search
-          <input
-            value={qDraft}
-            onChange={(e) => setQDraft(e.target.value)}
-            placeholder="Username, order, VMID, IP, method, or tx"
-            className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)]"
-          />
-        </label>
-        <label className="block text-xs text-[var(--muted)]">
-          Type
-          <select
-            value={kind}
-            onChange={(e) => setKind(e.target.value as "" | AccountingKind)}
-            className="mt-1 rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)]"
-          >
-            <option value="">All</option>
-            <option value="order">New orders</option>
-            <option value="renewal">Renewals</option>
-            <option value="manual">Manual payments</option>
-          </select>
-        </label>
-        <label className="block text-xs text-[var(--muted)]">
-          Method
-          <select
-            value={method}
-            onChange={(e) => setMethod(e.target.value as "" | AccountingMethod)}
-            className="mt-1 rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)]"
-          >
-            <option value="">All</option>
-            <option value="DeSo">DeSo</option>
-            <option value="dUSDC">dUSDC</option>
-            <option value="PayPal">PayPal</option>
-            <option value="Manual">Manual</option>
-          </select>
-        </label>
-        <button
-          type="submit"
-          className="rounded-lg border border-[var(--card-border)] px-3 py-2 text-sm hover:bg-[var(--card)]"
-        >
-          Search
-        </button>
-        {q ? (
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="block min-w-[16rem] flex-1 text-xs text-[var(--muted)]">
+            Search
+            <input
+              value={qDraft}
+              onChange={(e) => setQDraft(e.target.value)}
+              placeholder="Username, order, VMID, IP, method, or tx"
+              className={`mt-1 ${ADMIN_FIELD}`}
+            />
+          </label>
           <button
-            type="button"
-            onClick={() => {
-              setQDraft("");
-              setQ("");
-            }}
-            className="rounded-lg px-3 py-2 text-sm text-[var(--muted)] hover:text-[var(--foreground)]"
+            type="submit"
+            className="rounded-lg border border-[var(--card-border)] px-3 py-2 text-sm hover:bg-[var(--card)]"
           >
-            Clear
+            Search
           </button>
-        ) : null}
+          {q ? (
+            <button
+              type="button"
+              onClick={() => {
+                setQDraft("");
+                setQ("");
+              }}
+              className="rounded-lg px-3 py-2 text-sm text-[var(--muted)] hover:text-[var(--foreground)]"
+            >
+              Clear
+            </button>
+          ) : null}
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <AdminRadioGroup
+            name="accounting-kind"
+            label="Type"
+            value={kind}
+            onChange={setKind}
+            options={[
+              { value: "", label: "All" },
+              { value: "order", label: "New orders" },
+              { value: "renewal", label: "Renewals" },
+              { value: "manual", label: "Manual" },
+            ]}
+          />
+          <AdminRadioGroup
+            name="accounting-method"
+            label="Method"
+            value={method}
+            onChange={setMethod}
+            options={[
+              { value: "", label: "All" },
+              { value: "DeSo", label: "DeSo" },
+              { value: "dUSDC", label: "dUSDC" },
+              { value: "PayPal", label: "PayPal" },
+              { value: "Manual", label: "Manual" },
+            ]}
+          />
+        </div>
       </form>
 
       {q ? (
@@ -363,7 +365,7 @@ export function AdminAccountingPanel() {
         </p>
       ) : null}
 
-      <div className="mt-4 overflow-x-auto rounded-xl border border-[var(--card-border)]">
+      <div className="mt-4 overflow-x-auto rounded-2xl border border-[var(--card-border)]">
         <table className="min-w-full text-left text-sm">
           <thead className="border-b border-[var(--card-border)] text-xs text-[var(--muted)]">
             <tr>

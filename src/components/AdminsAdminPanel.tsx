@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
+import { ADMIN_FIELD, AdminPageHeader } from "@/components/AdminUi";
 
 type AdminEntry = {
   publicKey: string;
@@ -92,16 +93,13 @@ export function AdminsAdminPanel() {
   }
 
   return (
-    <section id="admin-admins" className="scroll-mt-28 mt-16">
-      <h2 className="text-xl font-semibold">Administrators</h2>
-      <p className="mt-2 max-w-3xl text-sm text-[var(--muted)] leading-relaxed">
-        DeSo public keys with access to this admin panel. Keys listed as{" "}
-        <span className="font-medium text-[var(--foreground)]">Environment</span> come from{" "}
-        <code className="rounded bg-[var(--card)] px-1 text-xs">ADMIN_PUBLIC_KEYS</code>{" "}
-        and cannot be removed here.
-      </p>
+    <section id="admin-admins">
+      <AdminPageHeader
+        title="Administrators"
+        description="DeSo public keys with access to this admin panel. Keys listed as Environment come from ADMIN_PUBLIC_KEYS and cannot be removed here."
+      />
 
-      <div className="mt-4 rounded-xl border border-[var(--card-border)] bg-[var(--card)]/50 p-4">
+      <div className="mt-5 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/50 p-4">
         {loading ? (
           <p className="text-xs text-[var(--muted)]">Loading…</p>
         ) : (
@@ -157,7 +155,7 @@ export function AdminsAdminPanel() {
                   onChange={(e) => setNewPublicKey(e.target.value)}
                   rows={2}
                   placeholder="BC1YL…"
-                  className="mt-1 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 font-mono text-xs"
+                  className={`mt-1 font-mono text-xs ${ADMIN_FIELD}`}
                   spellCheck={false}
                 />
               </div>

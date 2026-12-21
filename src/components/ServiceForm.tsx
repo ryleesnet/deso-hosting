@@ -189,34 +189,66 @@ export function ServiceForm({
               {error}
             </div>
           )}
-          <div className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              id="active"
-              checked={active}
-              onChange={(e) => setActive(e.target.checked)}
-            />
-            <label htmlFor="active" className="text-sm">
-              Active (visible to users)
-            </label>
-          </div>
-          <div className="flex items-start gap-2">
-            <input
-              type="checkbox"
-              id="testing"
-              checked={testing}
-              onChange={(e) => setTesting(e.target.checked)}
-              className="mt-0.5"
-            />
-            <label htmlFor="testing" className="text-sm">
-              Testing (Visible to Admins Only)
-              <span className="mt-0.5 block text-xs text-[var(--muted)]">
-                Hidden from the public catalog and checkout. Only admins can see
-                and order this plan — useful for staging or a $0.01 smoke-test
-                SKU.
-              </span>
-            </label>
-          </div>
+          <fieldset>
+            <legend className="text-sm text-[var(--muted)]">Visibility</legend>
+            <div className="mt-2 space-y-2">
+              <label className="flex cursor-pointer items-start gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="service-visibility"
+                  checked={active && !testing}
+                  onChange={() => {
+                    setActive(true);
+                    setTesting(false);
+                  }}
+                  className="mt-1"
+                />
+                <span>
+                  Public
+                  <span className="mt-0.5 block text-xs text-[var(--muted)]">
+                    Shown in the catalog and available at checkout.
+                  </span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="service-visibility"
+                  checked={testing}
+                  onChange={() => {
+                    setActive(true);
+                    setTesting(true);
+                  }}
+                  className="mt-1"
+                />
+                <span>
+                  Testing (admins only)
+                  <span className="mt-0.5 block text-xs text-[var(--muted)]">
+                    Hidden from the public catalog and checkout. Useful for
+                    staging or a $0.01 smoke-test SKU.
+                  </span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="service-visibility"
+                  checked={!active && !testing}
+                  onChange={() => {
+                    setActive(false);
+                    setTesting(false);
+                  }}
+                  className="mt-1"
+                />
+                <span>
+                  Inactive
+                  <span className="mt-0.5 block text-xs text-[var(--muted)]">
+                    Hidden from customers and new orders.
+                  </span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
           <div className="flex gap-2 pt-4">
             <button
               type="submit"
