@@ -30,6 +30,7 @@ import {
   paypalSurchargeCents,
   paypalSurchargeConfig,
 } from "@/lib/paypal-surcharge";
+import { newVpsCapacityBlockReason } from "@/lib/public-ip-pool";
 
 export async function POST(req: NextRequest) {
   try {
@@ -56,6 +57,13 @@ export async function POST(req: NextRequest) {
       typeof body.intent === "string" && body.intent === "renew"
         ? "renew"
         : "new_order";
+
+    if (intent === "new_order") {
+      const capacityBlock = await newVpsCapacityBlockReason();
+      if (capacityBlock) {
+        return NextResponse.json({ error: capacityBlock }, { status: 503 });
+      }
+    }
 
     // Resolve the priced service snapshot (extra disks change the total).
     let serviceId: string;

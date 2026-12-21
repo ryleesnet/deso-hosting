@@ -28,12 +28,18 @@ import { getProxmoxHostConfig } from "@/lib/proxmox-host-config";
 import { validateVmDisplayName } from "@/lib/vm-name";
 import { lookupOnchainPaymentWithRetry } from "@/lib/deso-onchain-payment";
 import { getDesoPaymentRecipientPublicKey } from "@/lib/payment-public-key";
+import { newVpsCapacityBlockReason } from "@/lib/public-ip-pool";
 
 export async function POST(req: NextRequest) {
   try {
     const auth = await requireUser(req);
     if (!auth.ok) return auth.response;
     const publicKey = auth.publicKey;
+
+    const capacityBlock = await newVpsCapacityBlockReason();
+    if (capacityBlock) {
+      return NextResponse.json({ error: capacityBlock }, { status: 503 });
+    }
 
     const body = await req.json();
     const {

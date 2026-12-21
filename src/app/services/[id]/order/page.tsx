@@ -25,6 +25,9 @@ import {
   validateVmDisplayName,
 } from "@/lib/vm-name";
 import { PayPalButton } from "@/components/PayPalButton";
+import { useVpsCreationEnabled } from "@/components/useVpsCreationEnabled";
+import { VpsCapacityNotice } from "@/components/VpsCapacityNotice";
+import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
 
 const PAYMENT_PUBLIC_KEY =
   process.env.NEXT_PUBLIC_DESO_PAYMENT_PUBLIC_KEY || "";
@@ -84,6 +87,7 @@ export default function OrderPage() {
   const params = useParams();
   const router = useRouter();
   const { user } = useAuth();
+  const { creationEnabled } = useVpsCreationEnabled();
   const [service, setService] = useState<OrderService | null>(null);
   const [quote, setQuote] = useState<QuotePayload | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
@@ -334,6 +338,10 @@ export default function OrderPage() {
   }
 
   async function handleOrder() {
+    if (!creationEnabled) {
+      setError(NEW_VPS_CAPACITY_MESSAGE);
+      return;
+    }
     if (!user || !service || !PAYMENT_PUBLIC_KEY) {
       if (!PAYMENT_PUBLIC_KEY) setError("Payment not configured. Contact admin.");
       return;
@@ -401,6 +409,7 @@ export default function OrderPage() {
     paypalPlanId: string;
     customId?: string;
   }> {
+    if (!creationEnabled) throw new Error(NEW_VPS_CAPACITY_MESSAGE);
     if (!user || !service) throw new Error("Not ready");
     if (!validateOrderInputs()) {
       throw new Error(
@@ -477,6 +486,7 @@ export default function OrderPage() {
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-8 sm:py-16">
+      {!creationEnabled ? <VpsCapacityNotice className="mb-6" /> : null}
       {orderKeyBundle && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]"
@@ -1012,6 +1022,7 @@ export default function OrderPage() {
               }
               disabled={
                 ordering ||
+                !creationEnabled ||
                 !acceptedTerms ||
                 (vmNameMode === "custom" &&
                   vmNameValidation !== null &&
@@ -1036,6 +1047,7 @@ export default function OrderPage() {
             onClick={handleOrder}
             disabled={
               ordering ||
+              !creationEnabled ||
               (paymentToken === "DESO" && (quoteLoading || !!quoteError)) ||
               !acceptedTerms ||
               (vmNameMode === "custom" &&

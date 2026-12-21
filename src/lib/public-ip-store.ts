@@ -40,6 +40,15 @@ export async function isFirestorePublicIpPoolSeeded(): Promise<boolean> {
   return agg.data().count > 0;
 }
 
+export async function countAvailablePublicIps(): Promise<number> {
+  const agg = await getFirestoreDb()
+    .collection(COL_PUBLIC_IPS)
+    .where("status", "==", "available")
+    .count()
+    .get();
+  return agg.data().count;
+}
+
 /**
  * Atomically pick a free address and mark it assigned.
  */

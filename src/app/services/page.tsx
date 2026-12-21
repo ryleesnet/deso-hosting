@@ -6,6 +6,8 @@ import Link from "next/link";
 import { formatDesoDisplay } from "@/lib/deso";
 import { formatUsdCents } from "@/lib/pricing";
 import { apiFetch } from "@/lib/api-client";
+import { useVpsCreationEnabled } from "@/components/useVpsCreationEnabled";
+import { VpsCapacityNotice } from "@/components/VpsCapacityNotice";
 
 interface VPSService {
   id: string;
@@ -24,6 +26,7 @@ interface VPSService {
 
 export default function ServicesPage() {
   const { user } = useAuth();
+  const { creationEnabled } = useVpsCreationEnabled();
   const [services, setServices] = useState<VPSService[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -62,6 +65,7 @@ export default function ServicesPage() {
         Prices are listed in USD. Pay at checkout with DeSo (converted at the
         live rate), dUSDC (USD-pegged), or PayPal.
       </p>
+      {!creationEnabled ? <VpsCapacityNotice className="mt-6" /> : null}
 
       <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {services.length === 0 ? (
@@ -74,7 +78,11 @@ export default function ServicesPage() {
             return (
             <div
               key={s.id}
-              className="flex flex-col rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 transition hover:border-[var(--accent)]/50"
+              className={`flex flex-col rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 transition ${
+                creationEnabled
+                  ? "hover:border-[var(--accent)]/50"
+                  : "opacity-60"
+              }`}
             >
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-xl font-semibold">{s.name}</h3>
@@ -112,12 +120,21 @@ export default function ServicesPage() {
                 </span>
               </div>
               {user ? (
-                <Link
-                  href={`/services/${s.id}/order`}
-                  className="mt-4 block rounded-lg bg-[var(--accent)] py-2.5 text-center font-medium text-[var(--background)] transition hover:bg-[var(--accent-muted)]"
-                >
-                  Order Now
-                </Link>
+                creationEnabled ? (
+                  <Link
+                    href={`/services/${s.id}/order`}
+                    className="mt-4 block rounded-lg bg-[var(--accent)] py-2.5 text-center font-medium text-[var(--background)] transition hover:bg-[var(--accent-muted)]"
+                  >
+                    Order Now
+                  </Link>
+                ) : (
+                  <span
+                    aria-disabled="true"
+                    className="mt-4 block cursor-not-allowed rounded-lg bg-[var(--accent)]/40 py-2.5 text-center font-medium text-[var(--background)]/70"
+                  >
+                    Order Now
+                  </span>
+                )
               ) : (
                 <p className="mt-4 text-center text-sm text-[var(--muted)]">
                   <Link href="/" className="text-[var(--accent)] hover:underline">

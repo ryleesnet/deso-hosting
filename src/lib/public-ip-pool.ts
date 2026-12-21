@@ -11,8 +11,10 @@
 
 import {
   allocatePublicIpAssignment,
+  countAvailablePublicIps,
   isFirestorePublicIpPoolSeeded,
 } from "@/lib/public-ip-store";
+import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
 import { getPublicIpPoolConfig } from "@/lib/public-ip-config";
 
 function ipv4ToInt(ip: string): number {
@@ -81,6 +83,20 @@ export async function isPublicIpPoolConfigured(): Promise<boolean> {
     return false;
   }
   return true;
+}
+
+/**
+ * New customer VPS orders need a free public IPv4 when the pool is in use.
+ * If the pool is not configured, creation stays allowed (legacy / no-public-IP setups).
+ */
+export async function isNewVpsCreationEnabled(): Promise<boolean> {
+  if (!(await isPublicIpPoolConfigured())) return true;
+  return (await countAvailablePublicIps()) > 0;
+}
+
+export async function newVpsCapacityBlockReason(): Promise<string | null> {
+  if (await isNewVpsCreationEnabled()) return null;
+  return NEW_VPS_CAPACITY_MESSAGE;
 }
 
 /**

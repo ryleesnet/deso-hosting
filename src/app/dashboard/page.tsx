@@ -21,6 +21,9 @@ import { PrivateUserLanPanel } from "@/components/PrivateUserLanPanel";
 import { ChangeVpsPlanPanel } from "@/components/ChangeVpsPlanPanel";
 import { ExtraDataDisksPanel } from "@/components/ExtraDataDisksPanel";
 import { apiFetch } from "@/lib/api-client";
+import { useVpsCreationEnabled } from "@/components/useVpsCreationEnabled";
+import { VpsCapacityNotice } from "@/components/VpsCapacityNotice";
+import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
 import {
   displayCloneImageSummary,
   effectiveTemplatesForOrder,
@@ -109,6 +112,7 @@ function DashboardSection({
 
 export default function DashboardPage() {
   const { user } = useAuth();
+  const { creationEnabled } = useVpsCreationEnabled();
   const [orders, setOrders] = useState<Order[]>([]);
   const [services, setServices] = useState<Record<string, Service>>({});
   const [hostedOsTemplates, setHostedOsTemplates] = useState<HostedCatalogProfile[]>(
@@ -360,12 +364,23 @@ export default function DashboardPage() {
       {orders.length === 0 ? (
         <div className="mt-10 rounded-2xl border border-dashed border-[var(--card-border)] bg-[var(--card)]/25 px-8 py-14 text-center">
           <p className="text-sm text-[var(--muted)]">You don&apos;t have any VPS yet.</p>
-          <Link
-            href="/services"
-            className="mt-6 inline-flex items-center justify-center rounded-lg bg-[var(--accent)] px-6 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)]"
-          >
-            Browse plans
-          </Link>
+          {!creationEnabled ? <VpsCapacityNotice className="mx-auto mt-6 max-w-xl text-left" /> : null}
+          {creationEnabled ? (
+            <Link
+              href="/services"
+              className="mt-6 inline-flex items-center justify-center rounded-lg bg-[var(--accent)] px-6 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)]"
+            >
+              Browse plans
+            </Link>
+          ) : (
+            <span
+              aria-disabled="true"
+              title={NEW_VPS_CAPACITY_MESSAGE}
+              className="mt-6 inline-flex cursor-not-allowed items-center justify-center rounded-lg bg-[var(--accent)]/40 px-6 py-2 text-sm font-medium text-[var(--background)]/70"
+            >
+              Browse plans
+            </span>
+          )}
         </div>
       ) : (
         <>
