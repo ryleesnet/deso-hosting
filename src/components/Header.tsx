@@ -10,8 +10,6 @@ import {
 } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { desoProfilePictureUrl } from "@/lib/deso";
-import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
-import { useVpsCreationEnabled } from "@/components/useVpsCreationEnabled";
 
 /** Base shell matching the DESO price pill; hover lifts toward a lighter (whiter) surface. */
 const HEADER_PILL_SHELL =
@@ -200,7 +198,6 @@ function HeaderDesoPrice() {
 
 export function Header() {
   const { user, loading, login, logout, isAdmin } = useAuth();
-  const { creationEnabled } = useVpsCreationEnabled();
   const displayName = user?.username?.replace(/^@/, "")?.trim();
   const picUrl = user?.publicKey
     ? desoProfilePictureUrl(user.publicKey, {
@@ -257,22 +254,12 @@ export function Header() {
               Dashboard
             </Link>
           )}
-          {creationEnabled ? (
-            <Link
-              href="/services"
-              className={`inline-flex min-h-10 min-w-0 max-w-full shrink-0 items-center justify-center px-3 py-2 text-sm font-medium text-[var(--foreground)] ${HEADER_PILL_SHELL}`}
-            >
-              New VM
-            </Link>
-          ) : (
-            <span
-              aria-disabled="true"
-              title={NEW_VPS_CAPACITY_MESSAGE}
-              className="inline-flex min-h-10 min-w-0 max-w-full shrink-0 cursor-not-allowed items-center justify-center rounded-xl border border-[var(--card-border)] bg-[var(--card)]/20 px-3 py-2 text-sm font-medium text-[var(--muted)] opacity-60"
-            >
-              New VM
-            </span>
-          )}
+          <Link
+            href="/services"
+            className={`inline-flex min-h-10 min-w-0 max-w-full shrink-0 items-center justify-center px-3 py-2 text-sm font-medium text-[var(--foreground)] ${HEADER_PILL_SHELL}`}
+          >
+            New VM
+          </Link>
         </nav>
       </div>
     </header>
