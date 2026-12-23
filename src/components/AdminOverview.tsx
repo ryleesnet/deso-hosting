@@ -185,7 +185,7 @@ export function AdminOverview({
             {[
               {
                 label: "Review orders",
-                action: () => onGo("orders", undefined, { orderStatus: "" }),
+                action: () => onGo("orders", undefined, { orderStatus: "active" }),
               },
               {
                 label: "Import existing VM",
@@ -197,6 +197,7 @@ export function AdminOverview({
                 action: () => onGo("catalogue", undefined, { catalogueFilter: "" }),
               },
               { label: "Host settings", action: () => onGo("infra", "proxmox") },
+              { label: "Payment settings", action: () => onGo("system", "payments") },
               { label: "View logs", action: () => onGo("system") },
             ].map((item) => (
               <button

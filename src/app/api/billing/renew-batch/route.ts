@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import {
   commitBatchSubscriptionRenewalWithTxRecord,
   getOrder,
@@ -28,6 +28,8 @@ import { resumeOrderAfterPayment } from "@/lib/order-lifecycle";
 import { requireUser } from "@/lib/api-auth";
 import { DUSDC, parsePaymentToken } from "@/lib/deso-tokens";
 import { getUsdPerDeso } from "@/lib/deso-usd-rate";
+import { maybeConvertDesoPaymentToDusdc } from "@/lib/deso-dusdc-convert";
+import { lookupOnchainPayment } from "@/lib/deso-onchain-payment";
 
 function skipTxVerify(): boolean {
   const v = process.env.BILLING_SKIP_TX_VERIFY?.trim().toLowerCase();
@@ -236,6 +238,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    let desoPaymentNanos = 0;
     if (!skipTxVerify()) {
       // Every per-order marker MUST appear in the memo so a payer can't quietly
       // point a smaller tx at more orders than they actually covered.
@@ -272,6 +275,11 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: v.reason }, { status: 400 });
           }
         }
+        const paid = await lookupOnchainPayment(txHashRaw);
+        desoPaymentNanos =
+          paid.ok && paid.payment.token === "DESO"
+            ? paid.payment.amountNanos
+            : totalRequiredNanos;
       }
     } else {
       console.warn(
@@ -301,6 +309,19 @@ export async function POST(req: NextRequest) {
         await resumeOrderAfterPayment(p.item.orderId).catch((e) =>
           console.error("[billing/renew-batch] resume after payment:", e)
         );
+      }
+
+      if (paymentToken === "DESO" && desoPaymentNanos > 0) {
+        after(() => {
+          maybeConvertDesoPaymentToDusdc({
+            paymentTxHash: normalizedHash,
+            amountNanos: desoPaymentNanos,
+            source: "renewal-batch",
+            orderId: prepared[0]?.item.orderId,
+          }).catch((e) =>
+            console.error("[billing/renew-batch] convert DESO:", e)
+          );
+        });
       }
 
       return NextResponse.json({

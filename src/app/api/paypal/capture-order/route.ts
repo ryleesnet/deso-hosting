@@ -48,18 +48,18 @@ import {
   paypalSurchargeCents,
   paypalSurchargeConfig,
 } from "@/lib/paypal-surcharge";
-import { newVpsCapacityBlockReason } from "@/lib/public-ip-pool";
+import {
+  acquireCheckoutIpHold,
+  consumeCheckoutIpHold,
+} from "@/lib/checkout-ip-hold";
+import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
+import { markWaitlistFulfilledForUser } from "@/lib/ip-hold-queue";
 
 export async function POST(req: NextRequest) {
   try {
     const auth = await requireUser(req);
     if (!auth.ok) return auth.response;
     const publicKey = auth.publicKey;
-
-    const capacityBlock = await newVpsCapacityBlockReason();
-    if (capacityBlock) {
-      return NextResponse.json({ error: capacityBlock }, { status: 503 });
-    }
 
     if (!paypalIsConfigured()) {
       return NextResponse.json(
@@ -212,6 +212,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    try {
+      await acquireCheckoutIpHold(publicKey);
+    } catch (e) {
+      const message =
+        e instanceof Error ? e.message : NEW_VPS_CAPACITY_MESSAGE;
+      return NextResponse.json({ error: message }, { status: 503 });
+    }
+
     // Resolve OS image / clone target — same code path as DeSo checkout.
     const hosted = await readActiveOsTemplateProfiles();
     const profilesList = effectiveTemplatesForCheckout(service, hosted);
@@ -318,6 +326,9 @@ export async function POST(req: NextRequest) {
         ...paypalFields,
       });
 
+      await markWaitlistFulfilledForUser(publicKey, order.id);
+      await consumeCheckoutIpHold(publicKey);
+
       after(() => {
         finalizeOrderProvision(order.id).catch((e) =>
           console.error("finalizeProvision (paypal):", e)
@@ -352,6 +363,9 @@ export async function POST(req: NextRequest) {
       ...vmNameExtras,
       ...paypalFields,
     });
+
+    await markWaitlistFulfilledForUser(publicKey, order.id);
+    await consumeCheckoutIpHold(publicKey);
 
     return NextResponse.json({
       order,

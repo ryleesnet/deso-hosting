@@ -30,7 +30,8 @@ import {
   paypalSurchargeCents,
   paypalSurchargeConfig,
 } from "@/lib/paypal-surcharge";
-import { newVpsCapacityBlockReason } from "@/lib/public-ip-pool";
+import { acquireCheckoutIpHold } from "@/lib/checkout-ip-hold";
+import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
 
 export async function POST(req: NextRequest) {
   try {
@@ -59,9 +60,12 @@ export async function POST(req: NextRequest) {
         : "new_order";
 
     if (intent === "new_order") {
-      const capacityBlock = await newVpsCapacityBlockReason();
-      if (capacityBlock) {
-        return NextResponse.json({ error: capacityBlock }, { status: 503 });
+      try {
+        await acquireCheckoutIpHold(auth.publicKey);
+      } catch (e) {
+        const message =
+          e instanceof Error ? e.message : NEW_VPS_CAPACITY_MESSAGE;
+        return NextResponse.json({ error: message }, { status: 503 });
       }
     }
 

@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import {
   commitSubscriptionRenewalWithTxRecord,
   getOrder,
@@ -25,6 +25,8 @@ import { resumeOrderAfterPayment } from "@/lib/order-lifecycle";
 import { requireUser } from "@/lib/api-auth";
 import { DUSDC, parsePaymentToken } from "@/lib/deso-tokens";
 import { getUsdPerDeso } from "@/lib/deso-usd-rate";
+import { maybeConvertDesoPaymentToDusdc } from "@/lib/deso-dusdc-convert";
+import { lookupOnchainPayment } from "@/lib/deso-onchain-payment";
 
 function skipTxVerify(): boolean {
   const v = process.env.BILLING_SKIP_TX_VERIFY?.trim().toLowerCase();
@@ -140,6 +142,7 @@ export async function POST(req: NextRequest) {
     const requiredNanos = monthlyNanos * months;
     const memoMarker = renewMemoPayload(orderId, months);
 
+    let desoPaymentNanos = 0;
     if (!skipTxVerify()) {
       if (paymentToken === "DUSDC") {
         // dUSDC is USD-pegged: 1 dUSDC = $1 = 10^18 base units, 1 cent = 10^16.
@@ -173,6 +176,12 @@ export async function POST(req: NextRequest) {
         if (!v.ok) {
           return NextResponse.json({ error: v.reason }, { status: 400 });
         }
+        const paid = await lookupOnchainPayment(txHashRaw);
+        if (paid.ok && paid.payment.token === "DESO") {
+          desoPaymentNanos = paid.payment.amountNanos;
+        } else {
+          desoPaymentNanos = requiredNanos;
+        }
       }
     } else {
       console.warn(
@@ -201,6 +210,16 @@ export async function POST(req: NextRequest) {
       await resumeOrderAfterPayment(orderId).catch((e) =>
         console.error("[billing/renew] resume after payment:", e)
       );
+      if (paymentToken === "DESO" && desoPaymentNanos > 0) {
+        after(() => {
+          maybeConvertDesoPaymentToDusdc({
+            paymentTxHash: normalizedHash,
+            amountNanos: desoPaymentNanos,
+            source: "renewal",
+            orderId,
+          }).catch((e) => console.error("[billing/renew] convert DESO:", e));
+        });
+      }
       const sub = await getSubscriptionByOrder(orderId);
       return NextResponse.json({
         success: true,

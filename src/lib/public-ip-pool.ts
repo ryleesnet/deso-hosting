@@ -12,6 +12,7 @@
 import {
   allocatePublicIpAssignment,
   countAvailablePublicIps,
+  countHeldPublicIpsForUser,
   isFirestorePublicIpPoolSeeded,
 } from "@/lib/public-ip-store";
 import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
@@ -88,14 +89,24 @@ export async function isPublicIpPoolConfigured(): Promise<boolean> {
 /**
  * New customer VPS orders need a free public IPv4 when the pool is in use.
  * If the pool is not configured, creation stays allowed (legacy / no-public-IP setups).
+ *
+ * When `userId` is set, unused addresses held for that public key also count,
+ * so a reserved customer can still create a VPS while the shared pool is empty.
  */
-export async function isNewVpsCreationEnabled(): Promise<boolean> {
+export async function isNewVpsCreationEnabled(
+  userId?: string
+): Promise<boolean> {
   if (!(await isPublicIpPoolConfigured())) return true;
-  return (await countAvailablePublicIps()) > 0;
+  if ((await countAvailablePublicIps()) > 0) return true;
+  const uid = userId?.trim();
+  if (uid && (await countHeldPublicIpsForUser(uid)) > 0) return true;
+  return false;
 }
 
-export async function newVpsCapacityBlockReason(): Promise<string | null> {
-  if (await isNewVpsCreationEnabled()) return null;
+export async function newVpsCapacityBlockReason(
+  userId?: string
+): Promise<string | null> {
+  if (await isNewVpsCreationEnabled(userId)) return null;
   return NEW_VPS_CAPACITY_MESSAGE;
 }
 

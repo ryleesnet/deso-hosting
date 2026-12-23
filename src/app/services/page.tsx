@@ -8,6 +8,7 @@ import { formatUsdCents } from "@/lib/pricing";
 import { apiFetch } from "@/lib/api-client";
 import { useVpsCreationEnabled } from "@/components/useVpsCreationEnabled";
 import { VpsCapacityNotice } from "@/components/VpsCapacityNotice";
+import { useVpsWaitlist } from "@/components/useVpsWaitlist";
 
 interface VPSService {
   id: string;
@@ -27,8 +28,10 @@ interface VPSService {
 export default function ServicesPage() {
   const { user } = useAuth();
   const { creationEnabled } = useVpsCreationEnabled();
+  const waitlist = useVpsWaitlist();
   const [services, setServices] = useState<VPSService[]>([]);
   const [loading, setLoading] = useState(true);
+  const holding = Boolean(waitlist.view?.entry);
 
   useEffect(() => {
     // Logged-in requests go through apiFetch so the JWT is attached — that's
@@ -66,6 +69,11 @@ export default function ServicesPage() {
         live rate), dUSDC (USD-pegged), or PayPal.
       </p>
       {!creationEnabled ? <VpsCapacityNotice className="mt-6" /> : null}
+      {waitlist.error ? (
+        <p className="mt-4 text-sm text-red-400" role="alert">
+          {waitlist.error}
+        </p>
+      ) : null}
 
       <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {services.length === 0 ? (
@@ -79,7 +87,7 @@ export default function ServicesPage() {
             <div
               key={s.id}
               className={`flex flex-col rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 transition ${
-                creationEnabled
+                creationEnabled || user
                   ? "hover:border-[var(--accent)]/50"
                   : "opacity-60"
               }`}
@@ -127,13 +135,24 @@ export default function ServicesPage() {
                   >
                     Order Now
                   </Link>
-                ) : (
+                ) : holding ? (
                   <span
                     aria-disabled="true"
-                    className="mt-4 block cursor-not-allowed rounded-lg bg-[var(--accent)]/40 py-2.5 text-center font-medium text-[var(--background)]/70"
+                    className="mt-4 block cursor-not-allowed rounded-lg border border-[var(--card-border)] py-2.5 text-center font-medium text-[var(--muted)]"
                   >
-                    Order Now
+                    {waitlist.view?.entry?.serviceId === s.id
+                      ? "Holding this plan"
+                      : "Hold in progress"}
                   </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={waitlist.busy}
+                    onClick={() => void waitlist.join(s.id)}
+                    className="mt-4 block w-full rounded-lg bg-[var(--accent)] py-2.5 text-center font-medium text-[var(--background)] transition hover:bg-[var(--accent-muted)] disabled:opacity-50"
+                  >
+                    {waitlist.busy ? "Holding…" : "Hold this plan"}
+                  </button>
                 )
               ) : (
                 <p className="mt-4 text-center text-sm text-[var(--muted)]">

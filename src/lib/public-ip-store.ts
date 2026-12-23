@@ -16,6 +16,20 @@ export interface PublicIpRecord {
   status: PublicIpStatus;
   /** DeSo public key */
   userId?: string;
+  /**
+   * DeSo public key this address is held for. Survives assign/release so a
+   * cancelled VM returns the IP to that user instead of the shared pool.
+   * The user does not need an account yet — matching happens at login/order.
+   */
+  reservedForUserId?: string;
+  /**
+   * True while this address is held for an in-progress checkout or a just-paid
+   * order that has not been assigned yet. Distinguishes that temporary hold
+   * from a durable admin / waitlist reservation.
+   */
+  checkoutHold?: boolean;
+  /** Present only while a checkout is in progress and still expirable. */
+  checkoutHoldExpiresAt?: string;
   orderId?: string;
   vmid?: number;
   /** Proxmox node name */
@@ -24,6 +38,23 @@ export interface PublicIpRecord {
   assignedAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Reasonable minimum length for a DeSo public key payload (base58). */
+export function looksLikeDesoPublicKey(k: string): boolean {
+  const t = k.trim();
+  return t.length >= 32 && t.length <= 256;
+}
+
+function unusedHoldForUser(
+  data: Partial<PublicIpRecord>,
+  userId: string
+): boolean {
+  const held = data.reservedForUserId?.trim();
+  if (!held || held !== userId) return false;
+  if (data.orderId?.trim()) return false;
+  if (data.status === "assigned") return false;
+  return true;
 }
 
 function shuffleInPlace<T>(arr: T[]): void {
@@ -49,8 +80,23 @@ export async function countAvailablePublicIps(): Promise<number> {
   return agg.data().count;
 }
 
+/** Unused addresses held for this public key (not yet attached to an order). */
+export async function countHeldPublicIpsForUser(userId: string): Promise<number> {
+  const uid = userId.trim();
+  if (!uid) return 0;
+  const snap = await getFirestoreDb()
+    .collection(COL_PUBLIC_IPS)
+    .where("reservedForUserId", "==", uid)
+    .get();
+  return snap.docs.filter((d) =>
+    unusedHoldForUser(d.data() as PublicIpRecord, uid)
+  ).length;
+}
+
 /**
- * Atomically pick a free address and mark it assigned.
+ * Atomically pick an address for this user and mark it assigned.
+ * Prefers an unused hold for `userId`, then a shared-pool available address.
+ * Addresses held for other users are never taken from the shared pool.
  */
 export async function allocatePublicIpAssignment(params: {
   userId: string;
@@ -60,30 +106,62 @@ export async function allocatePublicIpAssignment(params: {
 }): Promise<string> {
   const db = getFirestoreDb();
   const now = new Date().toISOString();
+  const userId = params.userId.trim();
 
   return db.runTransaction(async (tx) => {
-    const q = db
-      .collection(COL_PUBLIC_IPS)
-      .where("status", "==", "available")
-      .limit(48);
-    const snap = await tx.get(q);
-    if (snap.empty) {
+    const heldSnap = await tx.get(
+      db.collection(COL_PUBLIC_IPS).where("reservedForUserId", "==", userId)
+    );
+    const heldDocs = heldSnap.docs.filter((doc) =>
+      unusedHoldForUser(doc.data() as PublicIpRecord, userId)
+    );
+
+    let chosen = heldDocs[0];
+    if (heldDocs.length > 0) {
+      shuffleInPlace(heldDocs);
+      chosen = heldDocs[0];
+    } else {
+      const q = db
+        .collection(COL_PUBLIC_IPS)
+        .where("status", "==", "available")
+        .limit(48);
+      const snap = await tx.get(q);
+      const docs = snap.docs.filter((doc) => {
+        const held = (doc.data() as PublicIpRecord).reservedForUserId?.trim();
+        return !held;
+      });
+      if (docs.length === 0) {
+        throw new Error(
+          "Public IPv4 pool exhausted (no addresses with status=available in Firestore). Add or seed addresses."
+        );
+      }
+      shuffleInPlace(docs);
+      chosen = docs[0];
+    }
+
+    if (!chosen) {
       throw new Error(
         "Public IPv4 pool exhausted (no addresses with status=available in Firestore). Add or seed addresses."
       );
     }
-    const docs = [...snap.docs];
-    shuffleInPlace(docs);
-    const chosen = docs[0]!;
+
     const data = chosen.data() as PublicIpRecord;
     const addr = data.address?.trim() || chosen.id;
+    const checkoutHold = data.checkoutHold === true;
     const patch: Record<string, unknown> = {
       status: "assigned",
-      userId: params.userId,
+      userId,
       orderId: params.orderId,
       assignedAt: now,
       updatedAt: now,
+      checkoutHold: FieldValue.delete(),
+      checkoutHoldExpiresAt: FieldValue.delete(),
     };
+    // Checkout holds are temporary. Durable waitlist / admin holds stay on the
+    // row so a later cancel returns the IP to that customer.
+    if (checkoutHold) {
+      patch.reservedForUserId = FieldValue.delete();
+    }
     if (params.vmid != null && params.vmid > 0) {
       patch.vmid = params.vmid;
     }
@@ -111,15 +189,34 @@ export async function releasePublicIpAssignmentByOrderId(
   const now = new Date().toISOString();
   const batch = db.batch();
   for (const doc of snap.docs) {
-    batch.update(doc.ref, {
-      status: "available",
-      userId: FieldValue.delete(),
-      orderId: FieldValue.delete(),
-      vmid: FieldValue.delete(),
-      node: FieldValue.delete(),
-      assignedAt: FieldValue.delete(),
-      updatedAt: now,
-    });
+    const data = doc.data() as PublicIpRecord;
+    const heldFor = data.reservedForUserId?.trim();
+    if (heldFor) {
+      batch.update(doc.ref, {
+        status: "reserved",
+        userId: heldFor,
+        reservedForUserId: heldFor,
+        orderId: FieldValue.delete(),
+        vmid: FieldValue.delete(),
+        node: FieldValue.delete(),
+        assignedAt: FieldValue.delete(),
+        checkoutHold: FieldValue.delete(),
+        checkoutHoldExpiresAt: FieldValue.delete(),
+        updatedAt: now,
+      });
+    } else {
+      batch.update(doc.ref, {
+        status: "available",
+        userId: FieldValue.delete(),
+        orderId: FieldValue.delete(),
+        vmid: FieldValue.delete(),
+        node: FieldValue.delete(),
+        assignedAt: FieldValue.delete(),
+        checkoutHold: FieldValue.delete(),
+        checkoutHoldExpiresAt: FieldValue.delete(),
+        updatedAt: now,
+      });
+    }
   }
   await batch.commit();
 }
@@ -207,7 +304,114 @@ export async function adminPatchPublicIpRecord(params: {
     patch.vmid = FieldValue.delete();
   }
 
+  if (params.status === "available") {
+    patch.reservedForUserId = FieldValue.delete();
+    patch.checkoutHold = FieldValue.delete();
+    patch.checkoutHoldExpiresAt = FieldValue.delete();
+  } else     if (params.status === "reserved" && uid && looksLikeDesoPublicKey(uid)) {
+    patch.reservedForUserId = uid;
+    patch.userId = uid;
+    patch.checkoutHold = FieldValue.delete();
+    patch.checkoutHoldExpiresAt = FieldValue.delete();
+  } else if (params.status === "reserved") {
+    patch.reservedForUserId = FieldValue.delete();
+  }
+
   await ref.update(patch);
+}
+
+/**
+ * Hold an unused address for a DeSo public key. The user does not need to
+ * have logged in yet. Assigned addresses (in use by an order) cannot be held.
+ */
+export async function adminReservePublicIpForUser(params: {
+  address: string;
+  userId: string;
+}): Promise<void> {
+  const addr = params.address.trim();
+  const uid = params.userId.trim();
+  if (!addr) throw new Error("address required");
+  if (!looksLikeDesoPublicKey(uid)) {
+    throw new Error("Valid DeSo public key is required");
+  }
+
+  const db = getFirestoreDb();
+  const ref = db.collection(COL_PUBLIC_IPS).doc(addr);
+  const now = new Date().toISOString();
+
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) {
+      throw new Error(`No public_ips document for ${addr}`);
+    }
+    const data = snap.data() as PublicIpRecord;
+    if (data.status === "assigned" || data.orderId?.trim()) {
+      throw new Error(
+        `${addr} is assigned to an order and cannot be reserved for a user`
+      );
+    }
+    const existingHold = data.reservedForUserId?.trim();
+    if (existingHold && existingHold !== uid) {
+      throw new Error(`${addr} is already reserved for another user`);
+    }
+    tx.update(ref, {
+      status: "reserved",
+      userId: uid,
+      reservedForUserId: uid,
+      checkoutHold: FieldValue.delete(),
+      checkoutHoldExpiresAt: FieldValue.delete(),
+      orderId: FieldValue.delete(),
+      vmid: FieldValue.delete(),
+      node: FieldValue.delete(),
+      assignedAt: FieldValue.delete(),
+      updatedAt: now,
+    });
+  });
+}
+
+/**
+ * Drop a user hold. Unused holds return to the shared pool. If the address is
+ * currently assigned to that user's VM, only the hold is cleared so a later
+ * cancel returns the IP to the shared pool.
+ */
+export async function adminReleasePublicIpUserHold(
+  address: string
+): Promise<void> {
+  const addr = address.trim();
+  if (!addr) throw new Error("address required");
+
+  const db = getFirestoreDb();
+  const ref = db.collection(COL_PUBLIC_IPS).doc(addr);
+  const snap = await ref.get();
+  if (!snap.exists) {
+    throw new Error(`No public_ips document for ${addr}`);
+  }
+  const data = snap.data() as PublicIpRecord;
+  if (!data.reservedForUserId?.trim()) {
+    throw new Error(`${addr} is not reserved for a user`);
+  }
+
+  const now = new Date().toISOString();
+  if (data.status === "assigned" || data.orderId?.trim()) {
+    await ref.update({
+      reservedForUserId: FieldValue.delete(),
+      updatedAt: now,
+    });
+    return;
+  }
+
+  await ref.update({
+    status: "available",
+    userId: FieldValue.delete(),
+    reservedForUserId: FieldValue.delete(),
+    checkoutHold: FieldValue.delete(),
+    checkoutHoldExpiresAt: FieldValue.delete(),
+    orderId: FieldValue.delete(),
+    vmid: FieldValue.delete(),
+    node: FieldValue.delete(),
+    assignedAt: FieldValue.delete(),
+    updatedAt: now,
+  });
 }
 
 export const PUBLIC_IPS_COLLECTION = COL_PUBLIC_IPS;

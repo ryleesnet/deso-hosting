@@ -373,12 +373,24 @@ export default function OrderPage() {
 
     setOrdering(true);
     setError(null);
+    let heldCheckoutIp = false;
+    let paymentSubmitted = false;
     try {
+      const holdRes = await apiFetch("/api/checkout/ip-hold", { method: "POST" });
+      const holdData = (await holdRes.json().catch(() => ({}))) as {
+        error?: string;
+      };
+      if (!holdRes.ok || holdData.error) {
+        throw new Error(holdData.error || NEW_VPS_CAPACITY_MESSAGE);
+      }
+      heldCheckoutIp = true;
+
       const memo = `DeSoHosting: ${service.name} (${formatUsdCents(totalUsdCents)})`;
       const paymentResult =
         paymentToken === "DUSDC"
           ? await payWithDUSDC(PAYMENT_PUBLIC_KEY, totalUsdCents, memo)
           : await payWithDeSo(PAYMENT_PUBLIC_KEY, payNanos, memo);
+      paymentSubmitted = true;
       const txHash =
         (paymentResult as { submittedTransactionResponse?: { TxnHashHex?: string; TransactionHashHex?: string } })?.submittedTransactionResponse?.TxnHashHex ||
         (paymentResult as { submittedTransactionResponse?: { TransactionHashHex?: string } })?.submittedTransactionResponse?.TransactionHashHex ||
@@ -396,8 +408,14 @@ export default function OrderPage() {
       });
       const data = await res.json();
       if (data.error) throw new Error(data.error);
+      heldCheckoutIp = false;
       afterOrderResponse(data);
     } catch (e: unknown) {
+      if (heldCheckoutIp && !paymentSubmitted) {
+        await apiFetch("/api/checkout/ip-hold", { method: "DELETE" }).catch(
+          () => undefined
+        );
+      }
       setError(e instanceof Error ? e.message : "Order failed");
     } finally {
       setOrdering(false);
@@ -461,6 +479,12 @@ export default function OrderPage() {
     } finally {
       setOrdering(false);
     }
+  }
+
+  async function releasePaypalCheckoutHold() {
+    await apiFetch("/api/checkout/ip-hold", { method: "DELETE" }).catch(
+      () => undefined
+    );
   }
 
   if (loading || !user) return null;
@@ -1017,13 +1041,17 @@ export default function OrderPage() {
               clientId={PAYPAL_PUBLIC_CLIENT_ID}
               onCreateSubscription={handlePaypalCreateSubscription}
               onApprove={handlePaypalApprove}
-              onError={(err) =>
+              onCancel={() => {
+                void releasePaypalCheckoutHold();
+              }}
+              onError={(err) => {
+                void releasePaypalCheckoutHold();
                 setError(
                   err instanceof Error
                     ? err.message
                     : "PayPal reported an error. Please try again."
-                )
-              }
+                );
+              }}
               disabled={
                 ordering ||
                 !creationEnabled ||
@@ -1042,7 +1070,8 @@ export default function OrderPage() {
             />
             <p className="mt-2 text-xs text-[var(--muted)]">
               You&apos;ll be redirected to a PayPal popup to authorize the monthly
-              subscription. Provisioning starts as soon as PayPal confirms the
+              subscription. A public IP is reserved for 30 minutes while checkout
+              completes. Provisioning starts as soon as PayPal confirms the
               subscription.
             </p>
           </div>
@@ -1067,6 +1096,12 @@ export default function OrderPage() {
                 : "Pay with DeSo & Order"}
           </button>
         )}
+        {paymentToken !== "PAYPAL" ? (
+          <p className="mt-2 text-xs text-[var(--muted)]">
+            A public IP is reserved for 30 minutes when payment starts, so the
+            VPS can still be created after you pay.
+          </p>
+        ) : null}
       </div>
     </div>
   );

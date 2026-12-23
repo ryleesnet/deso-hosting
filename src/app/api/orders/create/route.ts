@@ -28,18 +28,19 @@ import { getProxmoxHostConfig } from "@/lib/proxmox-host-config";
 import { validateVmDisplayName } from "@/lib/vm-name";
 import { lookupOnchainPaymentWithRetry } from "@/lib/deso-onchain-payment";
 import { getDesoPaymentRecipientPublicKey } from "@/lib/payment-public-key";
-import { newVpsCapacityBlockReason } from "@/lib/public-ip-pool";
+import {
+  acquireCheckoutIpHold,
+  consumeCheckoutIpHold,
+} from "@/lib/checkout-ip-hold";
+import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
+import { markWaitlistFulfilledForUser } from "@/lib/ip-hold-queue";
+import { maybeConvertDesoPaymentToDusdc } from "@/lib/deso-dusdc-convert";
 
 export async function POST(req: NextRequest) {
   try {
     const auth = await requireUser(req);
     if (!auth.ok) return auth.response;
     const publicKey = auth.publicKey;
-
-    const capacityBlock = await newVpsCapacityBlockReason();
-    if (capacityBlock) {
-      return NextResponse.json({ error: capacityBlock }, { status: 503 });
-    }
 
     const body = await req.json();
     const {
@@ -72,6 +73,7 @@ export async function POST(req: NextRequest) {
     const txHash =
       typeof txHashRaw === "string" ? txHashRaw.trim() : "";
     let paymentTxHash: string | undefined;
+    let desoPaymentNanos = 0;
     if (txHash) {
       const payee = getDesoPaymentRecipientPublicKey();
       if (!payee) {
@@ -99,6 +101,9 @@ export async function POST(req: NextRequest) {
         );
       }
       paymentTxHash = paid.payment.txHashHex;
+      if (paid.payment.token === "DESO") {
+        desoPaymentNanos = paid.payment.amountNanos;
+      }
     }
 
     // Optional caller-supplied VM name — validate up-front so the eventual
@@ -155,6 +160,14 @@ export async function POST(req: NextRequest) {
         { error: "Service is not available" },
         { status: 400 }
       );
+    }
+
+    try {
+      await acquireCheckoutIpHold(publicKey);
+    } catch (e) {
+      const message =
+        e instanceof Error ? e.message : NEW_VPS_CAPACITY_MESSAGE;
+      return NextResponse.json({ error: message }, { status: 503 });
     }
 
     const hosted = await readActiveOsTemplateProfiles();
@@ -255,10 +268,21 @@ export async function POST(req: NextRequest) {
         ...(paymentTxHash ? { paymentTxHash } : {}),
       });
 
+      await markWaitlistFulfilledForUser(publicKey, order.id);
+      await consumeCheckoutIpHold(publicKey);
+
       after(() => {
         finalizeOrderProvision(order.id).catch((e) =>
           console.error("finalizeProvision:", e)
         );
+        if (paymentTxHash && desoPaymentNanos > 0) {
+          maybeConvertDesoPaymentToDusdc({
+            paymentTxHash,
+            amountNanos: desoPaymentNanos,
+            source: "order",
+            orderId: order.id,
+          }).catch((e) => console.error("convert DESO payment:", e));
+        }
       });
 
       return NextResponse.json({
@@ -288,6 +312,20 @@ export async function POST(req: NextRequest) {
       paymentToken,
       ...(paymentTxHash ? { paymentTxHash } : {}),
     });
+
+    await markWaitlistFulfilledForUser(publicKey, order.id);
+    await consumeCheckoutIpHold(publicKey);
+
+    if (paymentTxHash && desoPaymentNanos > 0) {
+      after(() => {
+        maybeConvertDesoPaymentToDusdc({
+          paymentTxHash: paymentTxHash!,
+          amountNanos: desoPaymentNanos,
+          source: "order",
+          orderId: order.id,
+        }).catch((e) => console.error("convert DESO payment:", e));
+      });
+    }
 
     return NextResponse.json({
       order,

@@ -29,8 +29,7 @@ import {
   type OnchainPaymentToken,
 } from "@/lib/deso-onchain-payment";
 import {
-  getPaymentWalletConfigError,
-  paymentWalletCanSend,
+  getPaymentWalletSigningStatus,
   sendDesoFromPaymentWallet,
   sendDusdcFromPaymentWallet,
 } from "@/lib/deso-payment-wallet";
@@ -376,6 +375,7 @@ export async function previewPaymentRefund(params: {
     amountBaseUnits,
   };
 
+  const signing = await getPaymentWalletSigningStatus();
   return {
     kind: target.kind,
     orderId: order.id,
@@ -385,8 +385,8 @@ export async function previewPaymentRefund(params: {
     amountLabel: formatOnchainPaymentAmount(amountPayment),
     amountNanos,
     amountBaseUnits: amountBaseUnits.toString(),
-    canAutoSend: paymentWalletCanSend(),
-    autoSendError: getPaymentWalletConfigError(),
+    canAutoSend: signing.canSign,
+    autoSendError: signing.error,
     alreadyRefunded: existing?.status === "completed",
     refundTxHash: existing?.refundTxHash,
     orderStatus: order.status,
@@ -415,6 +415,16 @@ async function verifyManualRefundTx(params: {
       400
     );
   }
+  if (params.preview.token === "DESO" && tx.token === "DUSDC") {
+    const required = await dusdcBaseUnitsForDesoNanos(params.preview.amountNanos);
+    if (tx.amountBaseUnits < required) {
+      throw new PaymentRefundError(
+        "Refund transaction amount is lower than the original payment",
+        400
+      );
+    }
+    return tx.txHashHex;
+  }
   if (tx.token !== params.preview.token) {
     throw new PaymentRefundError(
       `Refund transaction used ${tx.token}, expected ${params.preview.token}`,
@@ -437,7 +447,16 @@ async function verifyManualRefundTx(params: {
   return tx.txHashHex;
 }
 
-async function sendRefund(preview: RefundPreview): Promise<string> {
+async function dusdcBaseUnitsForDesoNanos(amountNanos: number): Promise<bigint> {
+  const rate = await getUsdPerDeso();
+  const usd = (Math.max(0, amountNanos) / 1e9) * rate.usdPerDeso;
+  const cents = Math.max(1, Math.round(usd * 100));
+  return BigInt(cents) * 10n ** 16n;
+}
+
+async function sendRefund(
+  preview: RefundPreview
+): Promise<{ txHashHex: string; token: OnchainPaymentToken }> {
   const memo = `DeSoHosting refund ${preview.orderId.slice(0, 8)}`;
   if (preview.token === "DUSDC") {
     const sent = await sendDusdcFromPaymentWallet({
@@ -446,15 +465,29 @@ async function sendRefund(preview: RefundPreview): Promise<string> {
       memo,
     });
     if (!sent.ok) throw new PaymentRefundError(sent.error, 502);
-    return sent.txHashHex;
+    return { txHashHex: sent.txHashHex, token: "DUSDC" };
   }
   const sent = await sendDesoFromPaymentWallet({
     recipientPublicKey: preview.recipientPublicKey,
     amountNanos: preview.amountNanos,
     memo,
   });
-  if (!sent.ok) throw new PaymentRefundError(sent.error, 502);
-  return sent.txHashHex;
+  if (sent.ok) return { txHashHex: sent.txHashHex, token: "DESO" };
+  if (!/insufficient/i.test(sent.error)) {
+    throw new PaymentRefundError(sent.error, 502);
+  }
+  const fallback = await sendDusdcFromPaymentWallet({
+    recipientPublicKey: preview.recipientPublicKey,
+    amountBaseUnits: await dusdcBaseUnitsForDesoNanos(preview.amountNanos),
+    memo,
+  });
+  if (!fallback.ok) {
+    throw new PaymentRefundError(
+      `${sent.error} dUSDC fallback also failed: ${fallback.error}`,
+      502
+    );
+  }
+  return { txHashHex: fallback.txHashHex, token: "DUSDC" };
 }
 
 export async function refundOnchainPayment(params: {
@@ -536,10 +569,20 @@ export async function refundOnchainPayment(params: {
   }
 
   let refundTxHash: string;
+  let refundToken = preview.token;
   try {
-    refundTxHash = manualHash
-      ? await verifyManualRefundTx({ refundTxHash: manualHash, preview })
-      : await sendRefund(preview);
+    if (manualHash) {
+      refundTxHash = await verifyManualRefundTx({
+        refundTxHash: manualHash,
+        preview,
+      });
+      const recorded = await lookupOnchainTransfer(refundTxHash);
+      if (recorded.ok) refundToken = recorded.payment.token;
+    } else {
+      const sent = await sendRefund(preview);
+      refundTxHash = sent.txHashHex;
+      refundToken = sent.token;
+    }
   } catch (err) {
     await ref.delete().catch(() => undefined);
     throw err;
@@ -549,6 +592,7 @@ export async function refundOnchainPayment(params: {
     {
       ...pending,
       refundTxHash,
+      token: refundToken,
       status: "completed",
       refundedAt: new Date().toISOString(),
     },

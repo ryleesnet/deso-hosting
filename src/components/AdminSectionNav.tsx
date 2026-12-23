@@ -13,7 +13,7 @@ export type AdminTabId = (typeof ADMIN_TABS)[number]["id"];
 
 export type AdminOrdersView = "list" | "import";
 export type AdminInfraView = "images" | "proxmox" | "ips";
-export type AdminSystemView = "logs" | "admins";
+export type AdminSystemView = "logs" | "admins" | "payments";
 
 export type AdminRoute = {
   tab: AdminTabId;
@@ -38,6 +38,7 @@ const LEGACY_HASH: Record<string, Partial<AdminRoute>> = {
   "admin-ips": { tab: "infra", infraView: "ips" },
   "admin-logs": { tab: "system", systemView: "logs" },
   "admin-admins": { tab: "system", systemView: "admins" },
+  "admin-payments": { tab: "system", systemView: "payments" },
 };
 
 export function parseAdminHash(hash: string): AdminRoute {
@@ -58,7 +59,10 @@ export function parseAdminHash(hash: string): AdminRoute {
   if (tab === "infra" && (subPart === "images" || subPart === "proxmox" || subPart === "ips")) {
     next.infraView = subPart;
   }
-  if (tab === "system" && (subPart === "logs" || subPart === "admins")) {
+  if (
+    tab === "system" &&
+    (subPart === "logs" || subPart === "admins" || subPart === "payments")
+  ) {
     next.systemView = subPart;
   }
   return next;

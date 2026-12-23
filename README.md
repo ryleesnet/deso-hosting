@@ -36,7 +36,7 @@ cp .env.example .env
 **DeSo:**
 - `DESO_PAYMENT_PUBLIC_KEY` – Your DeSo public key for receiving payments
 - `NEXT_PUBLIC_DESO_PAYMENT_PUBLIC_KEY` – Same (for client-side payment flow)
-- `DESO_PAYMENT_SEED_HEX` – Optional owner seed for `DESO_PAYMENT_PUBLIC_KEY`. When set, Admin can send DeSo and dUSDC refunds automatically. Without it, Admin can still record a refund after you send it from that wallet. Do not reuse the billing DM derived-key seed.
+- `DESO_PAYMENT_SEED_HEX` – Optional owner seed **or spending derived seed** for `DESO_PAYMENT_PUBLIC_KEY`. When set, Admin can send DeSo and dUSDC refunds automatically, and **Admin → System → Payments** can convert new DESO payments into dUSDC. A derived key must be authorized on the payment wallet with DESO transfers, dUSDC transfers, market-order permission, and a high enough DESO spending limit. Without a usable seed, Admin can still record a refund after you send it from that wallet. Do not reuse `DESO_BILLING_DM_SENDER_SEED_HEX`.
 - `ADMIN_PUBLIC_KEYS` – Comma-separated DeSo public keys for bootstrap admin access (always honored; cannot be removed in the admin UI). Additional admins can be added under **Admin → Administrators**.
 - `DESO_USD_PRICE` – Optional. Fixed **USD per 1 DESO** for conversion (e.g. `12.50`). If unset, the app reads **`USDCentsPerDeSoExchangeRate`** from the DeSo node’s **`GET /api/v0/get-exchange-rate`** (same host as `NEXT_PUBLIC_DESO_NODE_URI` / `DESO_NODE_URI`, default `https://node.deso.org`).
 - `DESO_NODE_URI` – Optional. Backend base URL for the exchange-rate request (no trailing slash). Defaults to `NEXT_PUBLIC_DESO_NODE_URI` or `https://node.deso.org`.

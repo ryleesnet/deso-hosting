@@ -18,6 +18,7 @@ import {
 } from "@/components/AdminSectionNav";
 import { AdminsAdminPanel } from "@/components/AdminsAdminPanel";
 import { AdminLogsPanel } from "@/components/AdminLogsPanel";
+import { AdminPaymentSettingsPanel } from "@/components/AdminPaymentSettingsPanel";
 import { AdminAccountingPanel } from "@/components/AdminAccountingPanel";
 import { AdminOverview } from "@/components/AdminOverview";
 import {
@@ -81,9 +82,24 @@ interface PublicIpRecord {
   address: string;
   status: string;
   userId?: string;
+  reservedForUserId?: string;
+  checkoutHold?: boolean;
+  checkoutHoldExpiresAt?: string;
   orderId?: string;
   vmid?: number;
   node?: string;
+}
+
+function ipIsHeldForUser(ip: PublicIpRecord): boolean {
+  return Boolean(ip.reservedForUserId?.trim());
+}
+
+function ipIsUnusedUserHold(ip: PublicIpRecord): boolean {
+  return ipIsHeldForUser(ip) && !ip.orderId?.trim() && ip.status !== "assigned";
+}
+
+function ipIsInfraReserved(ip: PublicIpRecord): boolean {
+  return ip.status === "reserved" && !ipIsHeldForUser(ip);
 }
 
 export default function AdminPage() {
@@ -109,13 +125,30 @@ export default function AdminPage() {
   const [ipFilterAddress, setIpFilterAddress] = useState("");
   const [ipFilterOrderId, setIpFilterOrderId] = useState("");
   const [ipFilterVmid, setIpFilterVmid] = useState("");
+  const [reserveIpAddress, setReserveIpAddress] = useState("");
+  const [reserveUserId, setReserveUserId] = useState("");
+  const [reserveSaving, setReserveSaving] = useState(false);
+  const [adminHoldQueue, setAdminHoldQueue] = useState<
+    { id: string; userId: string; status: string; address?: string; createdAt: string }[]
+  >([]);
+  const [userWaitlist, setUserWaitlist] = useState<
+    {
+      id: string;
+      userId: string;
+      serviceId: string;
+      serviceName?: string;
+      status: string;
+      address?: string;
+      createdAt: string;
+    }[]
+  >([]);
 
   const [orderFilterUserId, setOrderFilterUserId] = useState("");
   const [orderFilterVmid, setOrderFilterVmid] = useState("");
   const [orderFilterPublicIp, setOrderFilterPublicIp] = useState("");
   const [orderFilterNode, setOrderFilterNode] = useState("");
-  /** "" = all except cancelled (default); "all" = include cancelled; else exact status */
-  const [orderFilterStatus, setOrderFilterStatus] = useState<string>("");
+  /** "active" is the default; "all" includes cancelled; else exact status or a named group */
+  const [orderFilterStatus, setOrderFilterStatus] = useState<string>("active");
   const [adminTab, setAdminTab] = useState<AdminTabId>("overview");
   const [ordersView, setOrdersView] = useState<AdminOrdersView>("list");
   const [infraView, setInfraView] = useState<AdminInfraView>("images");
@@ -182,9 +215,7 @@ export default function AdminPage() {
 
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
-      if (orderFilterStatus === "") {
-        if (o.status === "cancelled") return false;
-      } else if (orderFilterStatus === "past_due") {
+      if (orderFilterStatus === "past_due") {
         if (o.status === "cancelled") return false;
         if (o.billing?.subscriptionStatus !== "past_due") return false;
       } else if (orderFilterStatus === "needs_provision") {
@@ -227,7 +258,7 @@ export default function AdminPage() {
   ]);
 
   const orderFiltersActive =
-    orderFilterStatus !== "" ||
+    orderFilterStatus !== "active" ||
     !!orderFilterUserId.trim() ||
     !!orderFilterVmid.trim() ||
     !!orderFilterPublicIp.trim() ||
@@ -238,12 +269,11 @@ export default function AdminPage() {
     setOrderFilterVmid("");
     setOrderFilterPublicIp("");
     setOrderFilterNode("");
-    setOrderFilterStatus("");
+    setOrderFilterStatus("active");
   }
 
   const orderStatusCounts = useMemo(() => {
     const counts = {
-      live: 0,
       all: orders.length,
       pending: 0,
       provisioning: 0,
@@ -252,7 +282,6 @@ export default function AdminPage() {
       cancelled: 0,
     };
     for (const o of orders) {
-      if (o.status !== "cancelled") counts.live += 1;
       if (o.status === "pending") counts.pending += 1;
       else if (o.status === "provisioning") counts.provisioning += 1;
       else if (o.status === "active") counts.active += 1;
@@ -291,9 +320,26 @@ export default function AdminPage() {
     });
   }, [services, catalogueFilter]);
 
+  const reservablePublicIps = useMemo(() => {
+    return publicIps.filter(
+      (ip) => ip.status === "available" && !ip.orderId?.trim()
+    );
+  }, [publicIps]);
+
+  const heldPublicIps = useMemo(
+    () => publicIps.filter((ip) => ipIsHeldForUser(ip)),
+    [publicIps]
+  );
+
   const filteredPublicIps = useMemo(() => {
     return publicIps.filter((ip) => {
-      if (ipFilterStatus && ip.status !== ipFilterStatus) return false;
+      if (ipFilterStatus === "held") {
+        if (!ipIsHeldForUser(ip)) return false;
+      } else if (ipFilterStatus === "reserved") {
+        if (!ipIsInfraReserved(ip)) return false;
+      } else if (ipFilterStatus && ip.status !== ipFilterStatus) {
+        return false;
+      }
 
       const addrQ = ipFilterAddress.trim().toLowerCase();
       if (addrQ && !(ip.address ?? "").toLowerCase().includes(addrQ)) {
@@ -315,7 +361,9 @@ export default function AdminPage() {
       const userQ = ipFilterUserId.trim();
       if (userQ) {
         const uid = (ip.userId ?? "").toLowerCase();
-        if (!uid.includes(userQ.toLowerCase())) return false;
+        const held = (ip.reservedForUserId ?? "").toLowerCase();
+        const q = userQ.toLowerCase();
+        if (!uid.includes(q) && !held.includes(q)) return false;
       }
       return true;
     });
@@ -357,8 +405,22 @@ export default function AdminPage() {
         return;
       }
       setPublicIps(Array.isArray(data) ? (data as PublicIpRecord[]) : []);
+      await reloadIpHolds();
     } finally {
       setIpListRefreshing(false);
+    }
+  }
+
+  async function reloadIpHolds() {
+    if (!user || !isAdmin) return;
+    try {
+      const r = await apiFetch(`/api/admin/ip-holds`);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) return;
+      setAdminHoldQueue(Array.isArray(data.reservations) ? data.reservations : []);
+      setUserWaitlist(Array.isArray(data.waitlist) ? data.waitlist : []);
+    } catch {
+      /* list is optional on the IP page */
     }
   }
 
@@ -374,10 +436,20 @@ export default function AdminPage() {
           return Array.isArray(data) ? data : [];
         }
       ),
-    ]).then(([svc, ord, ips]) => {
+      apiFetch(`/api/admin/ip-holds`).then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) return { reservations: [], waitlist: [] };
+        return data as {
+          reservations?: typeof adminHoldQueue;
+          waitlist?: typeof userWaitlist;
+        };
+      }),
+    ]).then(([svc, ord, ips, holds]) => {
       setServices(Array.isArray(svc) ? svc : []);
       setOrders(Array.isArray(ord) ? ord : []);
       setPublicIps(ips as PublicIpRecord[]);
+      setAdminHoldQueue(Array.isArray(holds.reservations) ? holds.reservations : []);
+      setUserWaitlist(Array.isArray(holds.waitlist) ? holds.waitlist : []);
     }).catch((err) => {
       console.error("[admin] loadData failed", err);
     }).finally(() => setLoading(false));
@@ -433,7 +505,11 @@ export default function AdminPage() {
       infraView: (tab === "infra" && (extra === "proxmox" || extra === "ips" || extra === "images")
         ? extra
         : "images") as AdminInfraView,
-      systemView: (tab === "system" && extra === "admins" ? "admins" : "logs") as AdminSystemView,
+      systemView: (tab === "system" && extra === "admins"
+        ? "admins"
+        : tab === "system" && extra === "payments"
+          ? "payments"
+          : "logs") as AdminSystemView,
     };
     setAdminTab(next.tab);
     setOrdersView(next.ordersView);
@@ -978,7 +1054,6 @@ export default function AdminPage() {
                     value={orderFilterStatus}
                     onChange={setOrderFilterStatus}
                     options={[
-                      { value: "", label: "Live", count: orderStatusCounts.live },
                       { value: "all", label: "All", count: orderStatusCounts.all },
                       { value: "needs_provision", label: "Needs provision", count: pendingProvisionCount },
                       { value: "past_due", label: "Past due", count: pastDueCount },
@@ -1739,11 +1814,195 @@ export default function AdminPage() {
                 <p className="mt-2 text-sm text-[var(--muted)]">
                   Firestore <code className="rounded bg-[var(--card)] px-1">public_ips</code> —
                   edit status, order, user, and VM ID. Clearing optional fields removes them from the document.
+                  Hold an address for a DeSo public key before that person logs in; only they can use it
+                  to create a VPS, and it stays out of the shared pool.
                 </p>
                 <PublicIpPoolConfigPanel publicKey={user.publicKey} />
                 {publicIpError ? (
                   <AdminAlert onDismiss={() => setPublicIpError(null)}>{publicIpError}</AdminAlert>
                 ) : null}
+                <form
+                  className="mt-4 space-y-3 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/40 p-4"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!user) return;
+                    const address = reserveIpAddress.trim();
+                    const userId = reserveUserId.trim();
+                    if (!userId) {
+                      setPublicIpError("Enter the customer's DeSo public key.");
+                      return;
+                    }
+                    setPublicIpError(null);
+                    setReserveSaving(true);
+                    try {
+                      const res = address
+                        ? await apiFetch("/api/admin/public-ips", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "reserve",
+                              address,
+                              userId,
+                            }),
+                          })
+                        : await apiFetch("/api/admin/ip-holds", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "queue",
+                              userId,
+                            }),
+                          });
+                      const data = await res.json().catch(() => ({}));
+                      if (!res.ok) {
+                        setPublicIpError(
+                          typeof data.error === "string"
+                            ? data.error
+                            : "Could not reserve that IP"
+                        );
+                        return;
+                      }
+                      setReserveIpAddress("");
+                      setReserveUserId("");
+                      await reloadPublicIps();
+                    } finally {
+                      setReserveSaving(false);
+                    }
+                  }}
+                >
+                  <h4 className="text-sm font-semibold">Reserve an IP for a user</h4>
+                  <p className="text-xs text-[var(--muted)]">
+                    Assign a public key now, even if they have never logged in. Leave the IP blank
+                    to queue the hold until the next address is freed. When they create a VPS they
+                    receive one of their held addresses first. Other customers cannot take those IPs.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto]">
+                    <label className="block text-xs text-[var(--muted)]">
+                      IP address
+                      <select
+                        value={reserveIpAddress}
+                        onChange={(e) => setReserveIpAddress(e.target.value)}
+                        className={`mt-1 font-mono ${ADMIN_FIELD_SM}`}
+                      >
+                        <option value="">
+                          {reservablePublicIps.length === 0
+                            ? "Queue until an IP is free"
+                            : "Queue next free IP, or pick one"}
+                        </option>
+                        {reservablePublicIps.map((ip) => (
+                          <option key={ip.address} value={ip.address}>
+                            {ip.address}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-xs text-[var(--muted)]">
+                      Customer DeSo public key
+                      <input
+                        type="text"
+                        value={reserveUserId}
+                        onChange={(e) => setReserveUserId(e.target.value)}
+                        placeholder="BC1YL…"
+                        className={`mt-1 font-mono ${ADMIN_FIELD_SM}`}
+                      />
+                    </label>
+                    <div className="flex items-end">
+                      <button
+                        type="submit"
+                        disabled={reserveSaving || !reserveUserId.trim()}
+                        className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
+                      >
+                        {reserveSaving
+                          ? "Saving…"
+                          : reserveIpAddress.trim()
+                            ? "Reserve IP"
+                            : "Queue hold"}
+                      </button>
+                    </div>
+                  </div>
+                  {heldPublicIps.length > 0 ? (
+                    <p className="text-xs text-[var(--muted)]">
+                      {heldPublicIps.filter((ip) => ipIsUnusedUserHold(ip)).length} unused hold
+                      {heldPublicIps.filter((ip) => ipIsUnusedUserHold(ip)).length === 1
+                        ? ""
+                        : "s"}{" "}
+                      · {heldPublicIps.length} address
+                      {heldPublicIps.length === 1 ? "" : "es"} tied to a public key
+                    </p>
+                  ) : null}
+                  {adminHoldQueue.filter((r) => r.status === "pending").length > 0 ? (
+                    <div className="space-y-2">
+                      <p className="text-xs font-medium text-[var(--foreground)]">
+                        Queued holds waiting for an IP
+                      </p>
+                      <ul className="space-y-1">
+                        {adminHoldQueue
+                          .filter((r) => r.status === "pending")
+                          .map((r) => (
+                            <li
+                              key={r.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--card-border)] px-2 py-1.5 text-xs"
+                            >
+                              <span className="font-mono text-[var(--muted)]">
+                                {r.userId.slice(0, 18)}…
+                              </span>
+                              <button
+                                type="button"
+                                className="rounded border border-[var(--card-border)] px-2 py-0.5 hover:bg-[var(--card)]"
+                                onClick={async () => {
+                                  setPublicIpError(null);
+                                  const res = await apiFetch("/api/admin/ip-holds", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({
+                                      action: "cancel",
+                                      id: r.id,
+                                    }),
+                                  });
+                                  const data = await res.json().catch(() => ({}));
+                                  if (!res.ok) {
+                                    setPublicIpError(
+                                      typeof data.error === "string"
+                                        ? data.error
+                                        : "Could not cancel that queued hold"
+                                    );
+                                    return;
+                                  }
+                                  await reloadIpHolds();
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {userWaitlist.length > 0 ? (
+                    <div className="space-y-2">
+                      <p className="text-xs font-medium text-[var(--foreground)]">
+                        Customer plan holds
+                      </p>
+                      <ul className="space-y-1">
+                        {userWaitlist.map((e) => (
+                          <li
+                            key={e.id}
+                            className="rounded-lg border border-[var(--card-border)] px-2 py-1.5 text-xs text-[var(--muted)]"
+                          >
+                            <span className="font-medium text-[var(--foreground)]">
+                              {e.serviceName || e.serviceId}
+                            </span>
+                            {" · "}
+                            {e.status}
+                            {e.address ? ` · ${e.address}` : ""}
+                            {" · "}
+                            <span className="font-mono">{e.userId.slice(0, 18)}…</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </form>
                 <div className="mt-4 space-y-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/40 p-4">
                   <AdminRadioGroup
                     name="ip-status"
@@ -1763,9 +2022,14 @@ export default function AdminPage() {
                         count: publicIps.filter((ip) => ip.status === "assigned").length,
                       },
                       {
+                        value: "held",
+                        label: "Held",
+                        count: publicIps.filter((ip) => ipIsHeldForUser(ip)).length,
+                      },
+                      {
                         value: "reserved",
                         label: "Reserved",
-                        count: publicIps.filter((ip) => ip.status === "reserved").length,
+                        count: publicIps.filter((ip) => ipIsInfraReserved(ip)).length,
                       },
                     ]}
                   />
@@ -1894,7 +2158,15 @@ export default function AdminPage() {
                                     <option value="reserved">reserved</option>
                                   </select>
                                 ) : (
-                                  <AdminStatusPill status={ip.status} />
+                                  <AdminStatusPill
+                                    status={
+                                      ip.checkoutHold && ipIsUnusedUserHold(ip)
+                                        ? "checkout"
+                                        : ipIsUnusedUserHold(ip)
+                                          ? "held"
+                                          : ip.status
+                                    }
+                                  />
                                 )}
                               </td>
                               <td className="px-3 py-2">
@@ -2052,25 +2324,74 @@ export default function AdminPage() {
                                     </button>
                                   </div>
                                 ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingIp(ip.address);
-                                      setIpDraft({
-                                        status: ip.status || "available",
-                                        orderId: ip.orderId ?? "",
-                                        userId: ip.userId ?? "",
-                                        vmid:
-                                          ip.vmid != null && ip.vmid > 0
-                                            ? String(ip.vmid)
-                                            : "",
-                                      });
-                                      setPublicIpError(null);
-                                    }}
-                                    className="rounded border border-[var(--card-border)] px-2 py-1 text-xs hover:bg-[var(--card)]"
-                                  >
-                                    Edit
-                                  </button>
+                                  <div className="flex flex-wrap gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingIp(ip.address);
+                                        setIpDraft({
+                                          status: ip.status || "available",
+                                          orderId: ip.orderId ?? "",
+                                          userId:
+                                            ip.reservedForUserId ??
+                                            ip.userId ??
+                                            "",
+                                          vmid:
+                                            ip.vmid != null && ip.vmid > 0
+                                              ? String(ip.vmid)
+                                              : "",
+                                        });
+                                        setPublicIpError(null);
+                                      }}
+                                      className="rounded border border-[var(--card-border)] px-2 py-1 text-xs hover:bg-[var(--card)]"
+                                    >
+                                      Edit
+                                    </button>
+                                    {ipIsHeldForUser(ip) ? (
+                                      <button
+                                        type="button"
+                                        disabled={ipSaving === ip.address}
+                                        onClick={async () => {
+                                          if (!user) return;
+                                          setPublicIpError(null);
+                                          setIpSaving(ip.address);
+                                          try {
+                                            const res = await apiFetch(
+                                              "/api/admin/public-ips",
+                                              {
+                                                method: "POST",
+                                                headers: {
+                                                  "Content-Type":
+                                                    "application/json",
+                                                },
+                                                body: JSON.stringify({
+                                                  action: "unreserve",
+                                                  address: ip.address,
+                                                }),
+                                              }
+                                            );
+                                            const data = await res
+                                              .json()
+                                              .catch(() => ({}));
+                                            if (!res.ok) {
+                                              setPublicIpError(
+                                                typeof data.error === "string"
+                                                  ? data.error
+                                                  : "Could not release that hold"
+                                              );
+                                              return;
+                                            }
+                                            await reloadPublicIps();
+                                          } finally {
+                                            setIpSaving(null);
+                                          }
+                                        }}
+                                        className="rounded border border-[var(--card-border)] px-2 py-1 text-xs hover:bg-[var(--card)] disabled:opacity-50"
+                                      >
+                                        Release hold
+                                      </button>
+                                    ) : null}
+                                  </div>
                                 )}
                               </td>
                             </tr>
@@ -2089,18 +2410,30 @@ export default function AdminPage() {
           <div>
             <AdminPageHeader
               title="System"
-              description="Server logs and who can open this admin panel."
+              description="Server logs, payment wallet settings, and who can open this admin panel."
             />
             <AdminSubnav
               value={systemView}
-              onChange={(view) => goAdmin("system", view === "admins" ? "admins" : undefined)}
+              onChange={(view) =>
+                goAdmin(
+                  "system",
+                  view === "admins" ? "admins" : view === "payments" ? "payments" : undefined
+                )
+              }
               items={[
                 { id: "logs", label: "Logs" },
+                { id: "payments", label: "Payments" },
                 { id: "admins", label: "Administrators" },
               ]}
             />
             <div className="mt-6">
-              {systemView === "logs" ? <AdminLogsPanel /> : <AdminsAdminPanel />}
+              {systemView === "logs" ? (
+                <AdminLogsPanel />
+              ) : systemView === "payments" ? (
+                <AdminPaymentSettingsPanel />
+              ) : (
+                <AdminsAdminPanel />
+              )}
             </div>
           </div>
         ) : null}

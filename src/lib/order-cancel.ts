@@ -16,6 +16,7 @@ import {
 } from "@/lib/db";
 import { destroyVM, resolveCurrentNodeForVmid } from "@/lib/proxmox";
 import { releasePublicIpAssignmentByOrderId } from "@/lib/public-ip-store";
+import { fulfillAvailableIpsForQueues } from "@/lib/ip-hold-queue";
 
 export class OrderCancelError extends Error {
   readonly status: number;
@@ -89,6 +90,7 @@ export async function destroyVmForOrderCancel(
 export async function finalizeOrderCancellation(order: Order): Promise<void> {
   await destroyVmForOrderCancel(order);
   await releasePublicIpAssignmentByOrderId(order.id);
+  await fulfillAvailableIpsForQueues();
 
   const cancelledAt = order.cancelledAt?.trim() || new Date().toISOString();
   await updateOrder(order.id, {
