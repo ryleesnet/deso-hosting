@@ -1,9 +1,9 @@
 /**
  * Appwrite TablesDB client for the self-hosted MongoDB-backed instance.
+ * Uses the REST API directly so production builds do not depend on the
+ * node-appwrite package.
  * Server-side only.
  */
-
-import { Client, Query, TablesDB, AppwriteException } from "node-appwrite";
 
 export const APPWRITE_COLLECTIONS = [
   "accounting_manual_payments",
@@ -52,7 +52,89 @@ const TABLE_INDEXES = [
   { key: "idx_vlan_tag", type: "key", attributes: ["vlanTag"] },
 ];
 
-let tablesDb: TablesDB | null = null;
+export class AppwriteRequestError extends Error {
+  code: number;
+  type?: string;
+
+  constructor(code: number, message: string, type?: string) {
+    super(message);
+    this.name = "AppwriteRequestError";
+    this.code = code;
+    this.type = type;
+  }
+}
+
+function queryString(
+  method: string,
+  attribute?: string,
+  values?: unknown
+): string {
+  const payload: Record<string, unknown> = { method };
+  if (attribute !== undefined) payload.attribute = attribute;
+  if (values !== undefined) {
+    payload.values = Array.isArray(values) ? values : [values];
+  }
+  return JSON.stringify(payload);
+}
+
+export const Query = {
+  equal(attribute: string, value: unknown): string {
+    return queryString("equal", attribute, value);
+  },
+  limit(limit: number): string {
+    return queryString("limit", undefined, limit);
+  },
+  cursorAfter(rowId: string): string {
+    return queryString("cursorAfter", undefined, rowId);
+  },
+};
+
+type TablesDbClient = {
+  get(params: { databaseId: string }): Promise<unknown>;
+  create(params: {
+    databaseId: string;
+    name: string;
+    enabled?: boolean;
+  }): Promise<unknown>;
+  getTable(params: {
+    databaseId: string;
+    tableId: string;
+  }): Promise<{ columns?: Array<{ status?: string }> }>;
+  createTable(params: {
+    databaseId: string;
+    tableId: string;
+    name: string;
+    permissions?: string[];
+    rowSecurity?: boolean;
+    enabled?: boolean;
+    columns?: object[];
+    indexes?: object[];
+  }): Promise<unknown>;
+  listRows(params: {
+    databaseId: string;
+    tableId: string;
+    queries?: string[];
+    total?: boolean;
+  }): Promise<{ rows: Array<Record<string, unknown>> }>;
+  getRow(params: {
+    databaseId: string;
+    tableId: string;
+    rowId: string;
+  }): Promise<Record<string, unknown>>;
+  upsertRow(params: {
+    databaseId: string;
+    tableId: string;
+    rowId: string;
+    data: Record<string, unknown>;
+  }): Promise<unknown>;
+  deleteRow(params: {
+    databaseId: string;
+    tableId: string;
+    rowId: string;
+  }): Promise<unknown>;
+};
+
+let tablesDb: TablesDbClient | null = null;
 let schemaReady: Promise<void> | null = null;
 
 export function getAppwriteConfig(): {
@@ -73,24 +155,135 @@ export function getAppwriteConfig(): {
   return { endpoint, projectId, apiKey, databaseId };
 }
 
-export function getTablesDb(): TablesDB {
+function encodePath(value: string): string {
+  return encodeURIComponent(value);
+}
+
+async function appwriteFetch<T>(
+  method: string,
+  path: string,
+  body?: Record<string, unknown>,
+  query?: Record<string, string | string[] | boolean | undefined>
+): Promise<T> {
+  const { endpoint, projectId, apiKey } = getAppwriteConfig();
+  const url = new URL(path.replace(/^\//, ""), endpoint.endsWith("/") ? endpoint : `${endpoint}/`);
+  if (query) {
+    for (const [key, value] of Object.entries(query)) {
+      if (value === undefined) continue;
+      if (Array.isArray(value)) {
+        for (const item of value) url.searchParams.append(`${key}[]`, item);
+      } else {
+        url.searchParams.set(key, String(value));
+      }
+    }
+  }
+
+  const res = await fetch(url, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Appwrite-Project": projectId,
+      "X-Appwrite-Key": apiKey,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  if (res.status === 204) return {} as T;
+
+  const text = await res.text();
+  let parsed: { message?: string; type?: string; code?: number } | T | null =
+    null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as { message?: string; type?: string; code?: number };
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!res.ok) {
+    const err = parsed as { message?: string; type?: string; code?: number } | null;
+    throw new AppwriteRequestError(
+      err?.code ?? res.status,
+      err?.message || `Appwrite request failed (${res.status})`,
+      err?.type
+    );
+  }
+
+  return (parsed ?? {}) as T;
+}
+
+export function getTablesDb(): TablesDbClient {
   if (!tablesDb) {
-    const { endpoint, projectId, apiKey } = getAppwriteConfig();
-    const client = new Client()
-      .setEndpoint(endpoint)
-      .setProject(projectId)
-      .setKey(apiKey);
-    tablesDb = new TablesDB(client);
+    tablesDb = {
+      get: ({ databaseId }) =>
+        appwriteFetch("GET", `/tablesdb/${encodePath(databaseId)}`),
+      create: ({ databaseId, name, enabled }) =>
+        appwriteFetch("POST", "/tablesdb", { databaseId, name, enabled }),
+      getTable: ({ databaseId, tableId }) =>
+        appwriteFetch(
+          "GET",
+          `/tablesdb/${encodePath(databaseId)}/tables/${encodePath(tableId)}`
+        ),
+      createTable: (params) =>
+        appwriteFetch(
+          "POST",
+          `/tablesdb/${encodePath(params.databaseId)}/tables`,
+          {
+            tableId: params.tableId,
+            name: params.name,
+            permissions: params.permissions,
+            rowSecurity: params.rowSecurity,
+            enabled: params.enabled,
+            columns: params.columns,
+            indexes: params.indexes,
+          }
+        ),
+      listRows: ({ databaseId, tableId, queries, total }) =>
+        appwriteFetch(
+          "GET",
+          `/tablesdb/${encodePath(databaseId)}/tables/${encodePath(tableId)}/rows`,
+          undefined,
+          { queries, total }
+        ),
+      getRow: ({ databaseId, tableId, rowId }) =>
+        appwriteFetch(
+          "GET",
+          `/tablesdb/${encodePath(databaseId)}/tables/${encodePath(tableId)}/rows/${encodePath(rowId)}`
+        ),
+      upsertRow: ({ databaseId, tableId, rowId, data }) =>
+        appwriteFetch(
+          "PUT",
+          `/tablesdb/${encodePath(databaseId)}/tables/${encodePath(tableId)}/rows/${encodePath(rowId)}`,
+          { data }
+        ),
+      deleteRow: ({ databaseId, tableId, rowId }) =>
+        appwriteFetch(
+          "DELETE",
+          `/tablesdb/${encodePath(databaseId)}/tables/${encodePath(tableId)}/rows/${encodePath(rowId)}`
+        ),
+    };
   }
   return tablesDb;
 }
 
 export function isAppwriteNotFound(err: unknown): boolean {
-  return err instanceof AppwriteException && err.code === 404;
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: number }).code === 404
+  );
 }
 
 export function isAppwriteConflict(err: unknown): boolean {
-  return err instanceof AppwriteException && (err.code === 409 || err.code === 400);
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    ((err as { code?: number }).code === 409 ||
+      (err as { code?: number }).code === 400)
+  );
 }
 
 async function waitForTableReady(tableId: string): Promise<void> {
@@ -148,5 +341,3 @@ export async function ensureAppwriteSchema(): Promise<void> {
   }
   await schemaReady;
 }
-
-export { Query };

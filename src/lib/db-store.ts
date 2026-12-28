@@ -115,7 +115,8 @@ async function listAllRows(
       rows.push(row as unknown as StoredRow);
     }
     if (page.rows.length < PAGE_SIZE) break;
-    cursor = page.rows[page.rows.length - 1]?.$id;
+    const last = page.rows[page.rows.length - 1] as StoredRow | undefined;
+    cursor = last?.$id;
     if (!cursor) break;
   }
   return rows;
