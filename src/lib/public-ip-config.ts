@@ -8,7 +8,7 @@
  * Doc path: `public_ips_config/default`.
  */
 
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 
 const COL = "public_ips_config";
 const DEFAULT_DOC_ID = "default";

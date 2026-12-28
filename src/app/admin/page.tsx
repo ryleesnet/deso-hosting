@@ -1812,7 +1812,7 @@ export default function AdminPage() {
                   </button>
                 </div>
                 <p className="mt-2 text-sm text-[var(--muted)]">
-                  Firestore <code className="rounded bg-[var(--card)] px-1">public_ips</code> —
+                  Database <code className="rounded bg-[var(--card)] px-1">public_ips</code> —
                   edit status, order, user, and VM ID. Clearing optional fields removes them from the document.
                   Hold an address for a DeSo public key before that person logs in; only they can use it
                   to create a VPS, and it stays out of the shared pool.
@@ -2637,7 +2637,7 @@ function PublicIpPoolConfigPanel({ publicKey }: { publicKey: string }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-semibold">Pool routing config</h3>
         <span className="text-xs text-[var(--muted)]">
-          Firestore <code className="rounded bg-[var(--background)] px-1">public_ips_config/default</code>
+          Database <code className="rounded bg-[var(--background)] px-1">public_ips_config/default</code>
         </span>
       </div>
       <p className="mt-2 text-xs text-[var(--muted)]">

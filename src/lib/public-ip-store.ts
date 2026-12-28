@@ -3,9 +3,8 @@
  * see assignment (user / order / VM) in the Firebase console or future admin UI.
  */
 
-import { FieldValue } from "firebase-admin/firestore";
 import { randomInt } from "crypto";
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { FieldValue, getDb as getFirestoreDb } from "@/lib/db-store";
 
 const COL_PUBLIC_IPS = "public_ips";
 

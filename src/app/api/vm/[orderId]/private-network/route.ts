@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { FieldValue, getDb as getFirestoreDb } from "@/lib/db-store";
 import { getOrder } from "@/lib/db";
 import { requireUser } from "@/lib/api-auth";
 import { removePrivateLanFromVM } from "@/lib/proxmox";

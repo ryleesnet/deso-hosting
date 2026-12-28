@@ -4,7 +4,7 @@
  * Doc path: `app_settings/payments`.
  */
 
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 
 const COL = "app_settings";
 const DOC_ID = "payments";

@@ -6,7 +6,7 @@ import { ADMIN_FIELD, AdminPageHeader } from "@/components/AdminUi";
 
 type AdminEntry = {
   publicKey: string;
-  source: "env" | "firestore";
+  source: "env" | "database";
   locked: boolean;
   addedAt?: string;
   addedBy?: string;

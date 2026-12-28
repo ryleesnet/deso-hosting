@@ -7,8 +7,7 @@
  * so checkout never reopens on that address while someone is queued.
  */
 
-import { FieldValue } from "firebase-admin/firestore";
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { FieldValue, getDb as getFirestoreDb } from "@/lib/db-store";
 import { getService } from "@/lib/db";
 import {
   adminReleasePublicIpUserHold,

@@ -109,17 +109,18 @@ location /api/proxmox-ws {
 
 ## Data Storage
 
-VPS plans, orders, and subscriptions are stored in **Cloud Firestore** via the Firebase Admin SDK (`src/lib/db.ts`, `src/lib/firebase-admin.ts`).
+VPS plans, orders, and subscriptions are stored in **Appwrite TablesDB** on the self-hosted instance at `appwrite.rylees.net` (`src/lib/db.ts`, `src/lib/db-store.ts`). The Appwrite backend uses MongoDB.
 
-**Environment:** Set credentials in `.env` (the dev server loads `.env` from the project root). Choose one of:
+**Environment:** Set credentials in `.env` (the dev server loads `.env` from the project root):
 
-- **`FIREBASE_SERVICE_ACCOUNT_JSON`** — full service account JSON as a single line (or with escaped newlines in `private_key`).
-- **`FIREBASE_PROJECT_ID`**, **`FIREBASE_CLIENT_EMAIL`**, **`FIREBASE_PRIVATE_KEY`** — separate fields; in `private_key`, use `\n` for newline breaks inside the string.
-- **`GOOGLE_APPLICATION_CREDENTIALS`** — path to a service account JSON file on disk.
+- **`APPWRITE_ENDPOINT`** — `https://appwrite.rylees.net/v1`
+- **`APPWRITE_PROJECT_ID`**
+- **`APPWRITE_API_KEY`** — server API key with database read/write scopes
+- **`APPWRITE_DATABASE_ID`** — defaults to `desohosting`
 
-**Firestore collections:** `services`, `orders`, `subscriptions` (document ID = each record’s `id`), and **`public_ips`** (document ID = the IPv4 string, e.g. `23.116.71.208`).
+**Collections:** `services`, `orders`, `subscriptions` (document ID = each record’s `id`), and **`public_ips`** (document ID = the IPv4 string, e.g. `23.116.71.208`).
 
-**Public IPv4 pool:** Each address is one Firestore document with `status` (`available` \| `assigned` \| `reserved`), and when assigned: `userId`, `orderId`, `vmid`, `node`, `assignedAt`. Keep `PUBLIC_IP_GATEWAY` (and optional `PUBLIC_IP_PREFIX_LEN`, `PUBLIC_IP_DNS`) for cloud-init. Define which IPs exist by seeding from CIDR:
+**Public IPv4 pool:** Each address is one document with `status` (`available` \| `assigned` \| `reserved`), and when assigned: `userId`, `orderId`, `vmid`, `node`, `assignedAt`. Keep `PUBLIC_IP_GATEWAY` (and optional `PUBLIC_IP_PREFIX_LEN`, `PUBLIC_IP_DNS`) for cloud-init. Define which IPs exist by seeding from CIDR:
 
 ```bash
 # PUBLIC_IP_POOL_CIDR + PUBLIC_IP_GATEWAY (+ optional PUBLIC_IP_EXTRA_EXCLUDE) in .env
@@ -128,15 +129,13 @@ npm run db:seed-public-ips
 npm run db:seed-public-ips -- --sync-orders
 ```
 
-You can also create or edit `public_ips` documents in the Firebase console (e.g. set `status: reserved` to hold addresses out of the automatic pool).
-
-**Migrating from local JSON:** If you still have legacy `./data/*.json` files, run once after credentials work:
+**Migrating from Firestore:** Keep Firebase credentials available, then run once:
 
 ```bash
-npm run db:migrate-json
+npm run db:migrate-appwrite
 ```
 
-Secure your Firestore with appropriate [security rules](https://firebase.google.com/docs/firestore/security/get-started) if you ever add client-side SDK access; this app only uses the Admin SDK on the server, so access is governed by your service account and IAM.
+**Migrating from local JSON:** If you still have legacy `./data/*.json` files, import them after Appwrite is configured.
 
 ## Project Structure
 

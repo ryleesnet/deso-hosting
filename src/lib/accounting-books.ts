@@ -6,7 +6,7 @@
  * open queue without deleting the payment.
  */
 
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 import { fetchDesoUsernamesByPublicKeys } from "@/lib/deso-profile";
 import { getUsdPerDeso } from "@/lib/deso-usd-rate";
 import { extraDisksAddonUsdCents } from "@/lib/extra-disk-pricing";

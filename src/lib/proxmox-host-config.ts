@@ -5,7 +5,7 @@
  * Env vars remain fallbacks when Firestore fields are blank.
  */
 
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 
 const COL = "proxmox_host_config";
 const DEFAULT_DOC_ID = "default";

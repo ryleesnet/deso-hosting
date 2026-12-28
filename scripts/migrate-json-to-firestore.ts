@@ -1,13 +1,12 @@
 /**
- * One-time import of legacy ./data/*.json into Firestore.
- * Run from project root after configuring Firebase in `.env`:
+ * One-time import of legacy ./data/*.json into Appwrite.
+ * Run from project root after configuring Appwrite in `.env`:
  *   npx tsx scripts/migrate-json-to-firestore.ts
  */
 import "dotenv/config";
 import fs from "fs";
 import path from "path";
-import type { Firestore } from "firebase-admin/firestore";
-import { getFirestoreDb } from "../src/lib/firebase-admin";
+import { getDb, type AppDb } from "../src/lib/db-store";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 
@@ -18,7 +17,7 @@ const COLLECTIONS = [
 ] as const;
 
 async function migrateCollection(
-  db: Firestore,
+  db: AppDb,
   collection: string,
   items: Record<string, unknown>[]
 ) {
@@ -47,7 +46,7 @@ async function migrateCollection(
 }
 
 async function main() {
-  const db = getFirestoreDb();
+  const db = getDb();
 
   for (const { file, collection } of COLLECTIONS) {
     const fp = path.join(DATA_DIR, file);

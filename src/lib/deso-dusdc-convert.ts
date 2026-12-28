@@ -5,7 +5,7 @@
  * converted at most once. Failures are logged and do not undo the order.
  */
 
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 import { logApp } from "@/lib/app-log";
 import { getPaymentSettings } from "@/lib/payment-settings";
 import {

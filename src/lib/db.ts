@@ -1,9 +1,9 @@
 /**
- * Firestore persistence via Firebase Admin SDK (server-side only).
- * Configure credentials in `.env` (see `.env.example`).
+ * Appwrite persistence (server-side only).
+ * Configure APPWRITE_* credentials in `.env` (see `.env.example`).
  */
 
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 import { attachOrderLogContext } from "@/lib/app-log";
 import type { PaymentToken } from "@/lib/deso-tokens";
 

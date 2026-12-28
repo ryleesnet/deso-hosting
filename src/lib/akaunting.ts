@@ -8,7 +8,7 @@
  * Failures are logged and never thrown — a books outage must not fail checkout.
  */
 
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 import { logApp, logError, logWarn } from "@/lib/app-log";
 import { fetchDesoUsernameByPublicKey } from "@/lib/deso-profile";
 

@@ -6,7 +6,7 @@
  * admin can send it from that wallet and record the refund transaction.
  */
 
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 import { logApp } from "@/lib/app-log";
 import {
   getOrder,

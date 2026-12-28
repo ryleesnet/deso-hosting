@@ -4,7 +4,7 @@
  * Collection: `admin_public_keys` — document id = DeSo public key.
  */
 
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 
 const COL = "admin_public_keys";
 
@@ -19,7 +19,7 @@ export type FirestoreAdminRecord = {
 
 export type AdminDirectoryEntry = {
   publicKey: string;
-  source: "env" | "firestore";
+  source: "env" | "database";
   locked: boolean;
   addedAt?: string;
   addedBy?: string;
@@ -109,7 +109,7 @@ export async function listAdminDirectory(
     if (!publicKey || envSet.has(publicKey)) continue;
     admins.push({
       publicKey,
-      source: "firestore",
+      source: "database",
       locked: false,
       addedAt:
         typeof data.addedAt === "string" ? data.addedAt : undefined,

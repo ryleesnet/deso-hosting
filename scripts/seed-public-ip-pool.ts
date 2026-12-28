@@ -8,7 +8,7 @@
  * --sync-orders  — after seeding, mark IPs as assigned for non-cancelled orders that have publicIpv4.
  */
 import "dotenv/config";
-import { getFirestoreDb } from "../src/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "../src/lib/db-store";
 import { listPoolCandidateIpsFromEnv } from "../src/lib/public-ip-pool";
 import { PUBLIC_IPS_COLLECTION } from "../src/lib/public-ip-store";
 import { getOrders } from "../src/lib/db";

@@ -4,7 +4,7 @@
  */
 
 import { createHash } from "crypto";
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { getDb as getFirestoreDb } from "@/lib/db-store";
 import { getOrdersByUser } from "@/lib/db";
 
 const COL = "user_private_networks";

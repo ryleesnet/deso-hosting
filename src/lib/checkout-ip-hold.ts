@@ -8,8 +8,7 @@
  * expired automatically if checkout is abandoned.
  */
 
-import { FieldValue } from "firebase-admin/firestore";
-import { getFirestoreDb } from "@/lib/firebase-admin";
+import { FieldValue, getDb as getFirestoreDb } from "@/lib/db-store";
 import {
   PUBLIC_IPS_COLLECTION,
   countHeldPublicIpsForUser,
