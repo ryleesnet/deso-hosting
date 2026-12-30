@@ -9,17 +9,30 @@
  * "<user>:<vncticket>" first-frame handshake; PVE would relay it to QEMU as VNC bytes
  * and corrupt the protocol (QEMU closes, you see "RFB ..." then 1006).
  */
+const path = require("path");
 require("dotenv").config({
-  path: require("path").join(process.cwd(), ".env"),
+  path: path.join(__dirname, ".env"),
   override: true,
   quiet: true,
 });
+if (process.cwd() !== __dirname) {
+  require("dotenv").config({
+    path: path.join(process.cwd(), ".env"),
+    override: false,
+    quiet: true,
+  });
+}
 
 const { createServer } = require("http");
 const { parse } = require("url");
 const next = require("next");
 const { WebSocketServer } = require("ws");
-const { consumeConsoleToken } = require("./src/lib/console-tokens.js");
+const {
+  consumeConsoleToken,
+  getConsoleTokenSecret,
+} = require("./src/lib/console-tokens.js");
+
+getConsoleTokenSecret();
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = "localhost";
