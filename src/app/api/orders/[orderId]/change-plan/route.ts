@@ -5,11 +5,23 @@ import {
   provisionErrorMessage,
 } from "@/lib/order-provision";
 import { requireUser } from "@/lib/api-auth";
+import {
+  buildHardwareChangeQuote,
+  clearPendingHardwareChange,
+  collectHardwareChangePayment,
+  pendingBlocksDifferentChange,
+  pendingMatchesPlan,
+  recordPaidHardwareChange,
+  refreshPaypalMonthlySnapshot,
+  releaseHardwareChangePaymentClaim,
+} from "@/lib/hardware-change-billing";
+import { maybeConvertDesoPaymentToDusdc } from "@/lib/deso-dusdc-convert";
 
 /**
  * User/admin: stop the VM gracefully, resize CPU/RAM/root disk for another catalogue tier,
  * update the order record and recurring subscription nanos when present, then start the VM again
- * if it was running. Runs in `after(...)` because Proxmox can take longer than typical HTTP limits.
+ * if it was running. Upgrades require a prorated on-chain payment first. Runs in `after(...)`
+ * because Proxmox can take longer than typical HTTP limits.
  */
 export async function POST(
   req: NextRequest,
@@ -20,7 +32,11 @@ export async function POST(
     if (!auth.ok) return auth.response;
 
     const { orderId } = await params;
-    let body: { targetServiceId?: unknown };
+    let body: {
+      targetServiceId?: unknown;
+      txHash?: unknown;
+      paymentToken?: unknown;
+    };
     try {
       body = await req.json();
     } catch {
@@ -115,16 +131,82 @@ export async function POST(
       );
     }
 
+    const matchesPending = pendingMatchesPlan(
+      order.pendingHardwareChange,
+      targetServiceId
+    );
+    if (pendingBlocksDifferentChange(order.pendingHardwareChange, matchesPending)) {
+      return NextResponse.json(
+        {
+          error:
+            "A paid hardware change is waiting to finish. Retry that change before starting a different one.",
+        },
+        { status: 409 }
+      );
+    }
+
+    const quoted = await buildHardwareChangeQuote({
+      orderId,
+      publicKey: auth.publicKey,
+      isAdmin: auth.isAdmin,
+      action: "plan",
+      targetServiceId,
+    });
+    if (!quoted.ok) {
+      return NextResponse.json(
+        { error: quoted.error },
+        { status: quoted.status }
+      );
+    }
+
+    const collected = await collectHardwareChangePayment({
+      order,
+      publicKey: auth.publicKey,
+      isAdmin: auth.isAdmin,
+      dueUsdCents: quoted.quote.dueUsdCents,
+      dueNanos: quoted.quote.amountNanos,
+      txHashRaw: body.txHash,
+      paymentTokenRaw: body.paymentToken,
+      pendingMatches: matchesPending,
+    });
+    if (!collected.ok) {
+      return NextResponse.json(
+        { error: collected.error },
+        { status: collected.status }
+      );
+    }
+
+    if (collected.payment) {
+      try {
+        await recordPaidHardwareChange({
+          order,
+          kind: "plan",
+          targetServiceId,
+          txHash: collected.payment.txHash,
+          paidUsdCents: quoted.quote.dueUsdCents,
+          paymentToken: collected.payment.paymentToken,
+        });
+      } catch (err) {
+        await releaseHardwareChangePaymentClaim(collected.payment.txHash);
+        throw err;
+      }
+    }
+
     await updateOrder(orderId, {
       adjustingPlan: true,
       asyncJobStartedAt: new Date().toISOString(),
       provisionError: "",
     });
 
+    const paidHash = collected.payment?.txHash;
+    const desoPaymentNanos = collected.payment?.desoPaymentNanos ?? 0;
+
     after(() => {
       void (async () => {
         try {
           await performVpsPlanChange(orderId, targetServiceId);
+          await refreshPaypalMonthlySnapshot(orderId);
+          await clearPendingHardwareChange(orderId);
         } catch (err) {
           const msg = provisionErrorMessage(err);
           console.error(`[orders/${orderId}/change-plan]`, err);
@@ -136,6 +218,14 @@ export async function POST(
           });
         }
       })();
+      if (paidHash && desoPaymentNanos > 0) {
+        maybeConvertDesoPaymentToDusdc({
+          paymentTxHash: paidHash,
+          amountNanos: desoPaymentNanos,
+          source: "order",
+          orderId,
+        }).catch((e) => console.error("convert DESO plan-change payment:", e));
+      }
     });
 
     return NextResponse.json({

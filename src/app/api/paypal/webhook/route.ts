@@ -43,6 +43,8 @@ import {
 import { resumeOrderAfterPayment } from "@/lib/order-lifecycle";
 import { getUsdPerDeso } from "@/lib/deso-usd-rate";
 import { usdCentsToNanos } from "@/lib/pricing";
+import { monthlyTotalUsdCentsForOrder } from "@/lib/service-pricing";
+import { totalCentsWithPaypalSurcharge } from "@/lib/paypal-surcharge";
 import { attachOrderLogContext, logWarn } from "@/lib/app-log";
 
 // PayPal webhook payloads occasionally include large stringified data, but
@@ -179,6 +181,22 @@ async function handleSaleCompleted(event: PaypalWebhookEvent) {
   const rate = await getUsdPerDeso().catch(() => null);
   const equivNanos =
     rate && usdCents > 0 ? usdCentsToNanos(usdCents, rate.usdPerDeso) : 0;
+
+  const expectedBaseCents = monthlyTotalUsdCentsForOrder(
+    service,
+    rate?.usdPerDeso ?? 0,
+    order.extraDisksGb
+  );
+  const expectedPaypalCents = totalCentsWithPaypalSurcharge(expectedBaseCents);
+  if (usdCents + 2 < expectedPaypalCents) {
+    console.warn(
+      `[paypal webhook] SALE.COMPLETED underpaid order ${order.id}: got ${usdCents} cents, expected ${expectedPaypalCents}`
+    );
+    if (subscription.status !== "cancelled") {
+      await updateSubscription(subscription.id, { status: "past_due" });
+    }
+    return;
+  }
 
   // Idempotency belt-and-braces: `renewal_txs/paypal_<saleId>` is the
   // authoritative record; skip if already applied. `paypal_events` guards

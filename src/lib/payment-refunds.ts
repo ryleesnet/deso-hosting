@@ -169,6 +169,9 @@ async function resolveInitialPayment(order: Order): Promise<OnchainPayment> {
     if (sibling.paymentTxHash?.trim()) {
       used.add(sibling.paymentTxHash.trim());
     }
+    for (const payment of sibling.hardwareChangePayments ?? []) {
+      if (payment.txHash.trim()) used.add(payment.txHash.trim());
+    }
   }
   const refunds = await listPaymentRefunds();
   for (const refund of refunds) {

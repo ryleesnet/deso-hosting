@@ -7,14 +7,31 @@ import {
 import { provisionErrorMessage } from "@/lib/order-provision";
 import { isAllowedExtraDiskTierGb } from "@/lib/extra-disks";
 import { requireUser } from "@/lib/api-auth";
+import {
+  buildHardwareChangeQuote,
+  clearPendingHardwareChange,
+  collectHardwareChangePayment,
+  pendingBlocksDifferentChange,
+  pendingMatchesDiskAdd,
+  recordPaidHardwareChange,
+  refreshPaypalMonthlySnapshot,
+  releaseHardwareChangePaymentClaim,
+} from "@/lib/hardware-change-billing";
+import { maybeConvertDesoPaymentToDusdc } from "@/lib/deso-dusdc-convert";
 
 type Body =
-  | { action: "add"; sizeGb?: unknown }
+  | {
+      action: "add";
+      sizeGb?: unknown;
+      txHash?: unknown;
+      paymentToken?: unknown;
+    }
   | { action: "remove"; diskIndex?: unknown };
 
 /**
  * Add or remove extra data volumes (matches `order.extraDisksGb`). Guest is stopped during the
- * operation. Runs in `after()` like plan changes to avoid HTTP timeouts.
+ * operation. Adding a disk requires a prorated on-chain payment first. Runs in `after()` like
+ * plan changes to avoid HTTP timeouts.
  */
 export async function POST(
   req: NextRequest,
@@ -120,6 +137,86 @@ export async function POST(
       validatedAddGb = gb;
     }
 
+    let paidHash: string | undefined;
+    let desoPaymentNanos = 0;
+
+    if (body.action === "add" && validatedAddGb != null) {
+      const matchesPending = pendingMatchesDiskAdd(
+        order.pendingHardwareChange,
+        validatedAddGb
+      );
+      if (
+        pendingBlocksDifferentChange(order.pendingHardwareChange, matchesPending)
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "A paid hardware change is waiting to finish. Retry that change before starting a different one.",
+          },
+          { status: 409 }
+        );
+      }
+
+      const quoted = await buildHardwareChangeQuote({
+        orderId,
+        publicKey: auth.publicKey,
+        isAdmin: auth.isAdmin,
+        action: "disk_add",
+        sizeGb: validatedAddGb,
+      });
+      if (!quoted.ok) {
+        return NextResponse.json(
+          { error: quoted.error },
+          { status: quoted.status }
+        );
+      }
+
+      const collected = await collectHardwareChangePayment({
+        order,
+        publicKey: auth.publicKey,
+        isAdmin: auth.isAdmin,
+        dueUsdCents: quoted.quote.dueUsdCents,
+        dueNanos: quoted.quote.amountNanos,
+        txHashRaw: body.txHash,
+        paymentTokenRaw: body.paymentToken,
+        pendingMatches: matchesPending,
+      });
+      if (!collected.ok) {
+        return NextResponse.json(
+          { error: collected.error },
+          { status: collected.status }
+        );
+      }
+
+      if (collected.payment) {
+        try {
+          await recordPaidHardwareChange({
+            order,
+            kind: "disk_add",
+            sizeGb: validatedAddGb,
+            txHash: collected.payment.txHash,
+            paidUsdCents: quoted.quote.dueUsdCents,
+            paymentToken: collected.payment.paymentToken,
+          });
+        } catch (err) {
+          await releaseHardwareChangePaymentClaim(collected.payment.txHash);
+          throw err;
+        }
+        paidHash = collected.payment.txHash;
+        desoPaymentNanos = collected.payment.desoPaymentNanos;
+      }
+    } else if (
+      pendingBlocksDifferentChange(order.pendingHardwareChange, false)
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "A paid hardware change is waiting to finish. Retry that change before removing a disk.",
+        },
+        { status: 409 }
+      );
+    }
+
     await updateOrder(orderId, {
       hardwareMaintenance: true,
       asyncJobStartedAt: new Date().toISOString(),
@@ -137,6 +234,8 @@ export async function POST(
         try {
           if (isAdd && addGb != null) await performExtraDiskAdd(oid, addGb);
           else await performExtraDiskRemove(oid, removeIdx);
+          await refreshPaypalMonthlySnapshot(oid);
+          if (isAdd) await clearPendingHardwareChange(oid);
         } catch (err) {
           const msg = provisionErrorMessage(err);
           console.error(`[orders/${oid}/extra-disks]`, err);
@@ -148,6 +247,14 @@ export async function POST(
           });
         }
       })();
+      if (paidHash && desoPaymentNanos > 0) {
+        maybeConvertDesoPaymentToDusdc({
+          paymentTxHash: paidHash,
+          amountNanos: desoPaymentNanos,
+          source: "order",
+          orderId: oid,
+        }).catch((e) => console.error("convert DESO extra-disk payment:", e));
+      }
     });
 
     return NextResponse.json({

@@ -25,7 +25,7 @@ import { listPaymentRefunds } from "@/lib/payment-refunds";
 const COL_MARKS = "accounting_marks";
 const COL_MANUAL = "accounting_manual_payments";
 
-export type AccountingKind = "order" | "renewal" | "manual";
+export type AccountingKind = "order" | "renewal" | "manual" | "hardware_change";
 
 export interface AccountingEntry {
   id: string;
@@ -256,6 +256,24 @@ export async function listAccountingEntries(): Promise<AccountingEntry[]> {
           ?.refundedAt,
         refundTxHash: refundById.get(`renewal:${tx.txHashHex}:${orderId}`)
           ?.refundTxHash,
+      });
+    }
+  }
+
+  for (const order of orders) {
+    for (const payment of order.hardwareChangePayments ?? []) {
+      const id = `hardware:${payment.txHash}:${order.id}`;
+      entries.push({
+        id,
+        kind: "hardware_change",
+        paidAt: payment.paidAt,
+        orderId: order.id,
+        ...orderFields(order, serviceById),
+        rail: payment.paymentToken === "DUSDC" ? "dUSDC" : "DeSo",
+        months: 0,
+        usdCents: payment.usdCents,
+        reference: payment.txHash,
+        enteredAt: marks.get(id),
       });
     }
   }

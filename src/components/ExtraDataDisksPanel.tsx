@@ -3,6 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 import {
+  HardwareChangePaymentBox,
+  type HardwareChangeQuoteView,
+} from "@/components/HardwareChangePaymentBox";
+import {
   extraDisksAddonUsdCents,
   extraDisksProvisionedGbTotal,
   extraDiskTierMenuLabel,
@@ -58,6 +62,8 @@ export function ExtraDataDisksPanel({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [addQuote, setAddQuote] = useState<HardwareChangeQuoteView | null>(null);
+  const [addQuoteLoading, setAddQuoteLoading] = useState(false);
   const addDialogRef = useRef<HTMLDialogElement>(null);
   const removeDialogRef = useRef<HTMLDialogElement>(null);
   const [removeIndex, setRemoveIndex] = useState<number | null>(null);
@@ -114,14 +120,43 @@ export function ExtraDataDisksPanel({
     return extraDisksAddonUsdCents(next);
   }, [selectedAddTierGb, extraDisksGb]);
 
-  async function submitAdd() {
+  async function loadAddQuote() {
+    setAddQuoteLoading(true);
+    setError(null);
+    try {
+      const res = await apiFetch(
+        `/api/pricing/hardware-change-quote?orderId=${encodeURIComponent(orderId)}&action=disk_add&sizeGb=${selectedAddTierGb}`
+      );
+      const data = (await res.json()) as HardwareChangeQuoteView & {
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || "Could not load disk quote");
+      setAddQuote(data);
+    } catch (e) {
+      setAddQuote(null);
+      setError(e instanceof Error ? e.message : "Could not load disk quote");
+    } finally {
+      setAddQuoteLoading(false);
+    }
+  }
+
+  async function submitAdd(payment?: {
+    txHash: string;
+    paymentToken: "DESO" | "DUSDC";
+  }) {
     setError(null);
     setBusy(true);
     try {
       const res = await apiFetch(`/api/orders/${orderId}/extra-disks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "add", sizeGb: selectedAddTierGb }),
+        body: JSON.stringify({
+          action: "add",
+          sizeGb: selectedAddTierGb,
+          ...(payment
+            ? { txHash: payment.txHash, paymentToken: payment.paymentToken }
+            : {}),
+        }),
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok)
@@ -130,6 +165,7 @@ export function ExtraDataDisksPanel({
       onScheduled?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start add");
+      throw e;
     } finally {
       setBusy(false);
     }
@@ -257,6 +293,7 @@ export function ExtraDataDisksPanel({
           onClick={() => {
             setError(null);
             addDialogRef.current?.showModal();
+            void loadAddQuote();
           }}
           className="rounded-lg border border-[var(--accent-muted)] bg-[var(--accent)]/15 px-3 py-2 text-sm font-medium text-[var(--accent)] hover:bg-[var(--accent)]/25 disabled:opacity-50"
         >
@@ -296,8 +333,23 @@ export function ExtraDataDisksPanel({
           <span className="font-medium text-[var(--foreground)]">
             {formatUsdCents(projectedAddon)}
           </span>
-          /mo (USD; DeSo renewal uses the quoted rate later).
+          /mo. Adding a disk charges the prorated amount for the rest of this cycle.
         </p>
+        {error ? (
+          <p className="mt-3 rounded-md border border-red-500/35 bg-red-500/10 px-2 py-1.5 text-xs text-red-300">
+            {error}
+          </p>
+        ) : null}
+        <div className="mt-4">
+          <HardwareChangePaymentBox
+            quote={addQuote}
+            loading={addQuoteLoading}
+            disabled={busy}
+            memo={`DeSoHosting extra disk ${orderId}`}
+            onPaid={(payment) => submitAdd(payment)}
+            onSkipPay={() => submitAdd()}
+          />
+        </div>
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"
@@ -306,14 +358,6 @@ export function ExtraDataDisksPanel({
             className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-sm hover:bg-[var(--background)]/60"
           >
             Cancel
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void submitAdd()}
-            className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
-          >
-            {busy ? "Starting…" : "Confirm"}
           </button>
         </div>
       </dialog>
@@ -345,7 +389,8 @@ export function ExtraDataDisksPanel({
           </li>
           <li>Unmount and back up anything you need before confirming.</li>
           <li className="text-[var(--foreground)]/90">
-            Your recurring price drops when extras shrink (same prorated rule as checkout).
+            Your recurring price drops on the next renewal. Removing a disk does not refund the
+            current cycle.
           </li>
         </ul>
 

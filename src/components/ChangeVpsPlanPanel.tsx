@@ -2,6 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
+import {
+  HardwareChangePaymentBox,
+  type HardwareChangeQuoteView,
+} from "@/components/HardwareChangePaymentBox";
 
 type CatalogService = {
   id: string;
@@ -60,6 +64,8 @@ export function ChangeVpsPlanPanel({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quote, setQuote] = useState<HardwareChangeQuoteView | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
 
   const alternates = useMemo(() => {
     return Object.values(servicesById)
@@ -87,7 +93,31 @@ export function ChangeVpsPlanPanel({
     return () => el.removeEventListener("close", onClose);
   }, []);
 
-  async function confirmChange() {
+  async function loadQuote() {
+    if (!selectedId.trim()) return;
+    setQuoteLoading(true);
+    setError(null);
+    try {
+      const res = await apiFetch(
+        `/api/pricing/hardware-change-quote?orderId=${encodeURIComponent(orderId)}&action=plan&targetServiceId=${encodeURIComponent(selectedId)}`
+      );
+      const data = (await res.json()) as HardwareChangeQuoteView & {
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || "Could not load upgrade quote");
+      setQuote(data);
+    } catch (e) {
+      setQuote(null);
+      setError(e instanceof Error ? e.message : "Could not load upgrade quote");
+    } finally {
+      setQuoteLoading(false);
+    }
+  }
+
+  async function confirmChange(payment?: {
+    txHash: string;
+    paymentToken: "DESO" | "DUSDC";
+  }) {
     if (!selectedId.trim()) return;
     setError(null);
     setBusy(true);
@@ -95,7 +125,12 @@ export function ChangeVpsPlanPanel({
       const res = await apiFetch(`/api/orders/${orderId}/change-plan`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ targetServiceId: selectedId }),
+        body: JSON.stringify({
+          targetServiceId: selectedId,
+          ...(payment
+            ? { txHash: payment.txHash, paymentToken: payment.paymentToken }
+            : {}),
+        }),
       });
       const data = (await res.json()) as {
         error?: string;
@@ -109,6 +144,7 @@ export function ChangeVpsPlanPanel({
       onScheduled?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Plan change failed to start");
+      throw e;
     } finally {
       setBusy(false);
     }
@@ -135,8 +171,9 @@ export function ChangeVpsPlanPanel({
       </h4>
       {!embedded ? (
         <p className="mt-2 text-sm text-[var(--muted)] leading-snug">
-          Move this VPS between plans for CPU, memory, and root disk sizing. Monthly price updates on
-          the next subscription cycle calculation (extras such as extra data disks are kept).
+          Move this VPS between plans for CPU, memory, and root disk sizing. Upgrades charge the
+          prorated difference for the rest of this cycle. Downgrades take effect now and lower the
+          next renewal. Extra data disks are kept.
         </p>
       ) : (
         <p className="mt-1.5 text-xs text-[var(--muted)] leading-snug">
@@ -198,7 +235,10 @@ export function ChangeVpsPlanPanel({
         <button
           type="button"
           disabled={blockUi || !selectedId}
-          onClick={() => dialogRef.current?.showModal()}
+          onClick={() => {
+            dialogRef.current?.showModal();
+            void loadQuote();
+          }}
           className="rounded-lg border border-[var(--accent-muted)] bg-[var(--accent)]/15 px-3 py-2 text-sm font-medium text-[var(--accent)] hover:bg-[var(--accent)]/25 disabled:opacity-50 sm:shrink-0"
         >
           Change…
@@ -239,6 +279,14 @@ export function ChangeVpsPlanPanel({
               {error}
             </p>
           ) : null}
+          <HardwareChangePaymentBox
+            quote={quote}
+            loading={quoteLoading}
+            disabled={busy || !picked}
+            memo={`DeSoHosting plan change ${orderId}`}
+            onPaid={(payment) => confirmChange(payment)}
+            onSkipPay={() => confirmChange()}
+          />
           <div className="flex flex-wrap justify-end gap-2 pt-2">
             <button
               type="button"
@@ -247,14 +295,6 @@ export function ChangeVpsPlanPanel({
               className="rounded-lg border border-[var(--card-border)] px-4 py-2 text-sm hover:bg-[var(--background)]/60 disabled:opacity-50"
             >
               Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busy || !picked}
-              onClick={() => void confirmChange()}
-              className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--background)] hover:bg-[var(--accent-muted)] disabled:opacity-50"
-            >
-              {busy ? "Starting…" : "Confirm plan change"}
             </button>
           </div>
         </div>

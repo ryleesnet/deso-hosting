@@ -9,7 +9,7 @@ import {
   AdminRadioGroup,
 } from "@/components/AdminUi";
 
-type AccountingKind = "order" | "renewal" | "manual";
+type AccountingKind = "order" | "renewal" | "manual" | "hardware_change";
 type AccountingMethod = "DeSo" | "dUSDC" | "PayPal" | "Manual";
 
 type AccountingEntry = {
@@ -50,6 +50,7 @@ function kindLabel(entry: AccountingEntry): string {
     entry.months > 1 ? `${entry.months} months` : "1 month";
   if (entry.kind === "order") return `New order · ${months}`;
   if (entry.kind === "manual") return `Manual payment · ${months}`;
+  if (entry.kind === "hardware_change") return "Plan or disk upgrade";
   return `Renewal · ${months}`;
 }
 
@@ -330,6 +331,7 @@ export function AdminAccountingPanel() {
               { value: "order", label: "New orders" },
               { value: "renewal", label: "Renewals" },
               { value: "manual", label: "Manual" },
+              { value: "hardware_change", label: "Upgrades" },
             ]}
           />
           <AdminRadioGroup

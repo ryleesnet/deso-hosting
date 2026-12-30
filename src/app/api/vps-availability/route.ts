@@ -3,7 +3,7 @@ import { isNewVpsCreationEnabled } from "@/lib/public-ip-pool";
 import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
 import { PUBLIC_KEY_HEADER } from "@/lib/api-auth-headers";
 import { verifyDesoJwt } from "@/lib/deso-jwt";
-import { fulfillAvailableIpsForQueues } from "@/lib/ip-hold-queue";
+import { fulfillAvailableIpsForQueuesThrottled } from "@/lib/ip-hold-queue";
 
 async function optionalCallerPublicKey(
   req: NextRequest
@@ -22,7 +22,7 @@ async function optionalCallerPublicKey(
 export async function GET(req: NextRequest) {
   try {
     const userId = await optionalCallerPublicKey(req);
-    await fulfillAvailableIpsForQueues();
+    await fulfillAvailableIpsForQueuesThrottled();
     const creationEnabled = await isNewVpsCreationEnabled(userId);
     return NextResponse.json({
       creationEnabled,

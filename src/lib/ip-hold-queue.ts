@@ -228,7 +228,19 @@ async function claimAvailableIpForUser(
  * Assign free addresses to queued admin holds, then waiting customers.
  * Safe to call often; already-held or assigned IPs are skipped.
  */
+let lastQueueFulfillAt = 0;
+const QUEUE_FULFILL_MIN_MS = 20_000;
+
+/** Drain the IP queues at most once per interval. Used by read-only storefront checks. */
+export async function fulfillAvailableIpsForQueuesThrottled(): Promise<void> {
+  const now = Date.now();
+  if (now - lastQueueFulfillAt < QUEUE_FULFILL_MIN_MS) return;
+  lastQueueFulfillAt = now;
+  await fulfillAvailableIpsForQueues();
+}
+
 export async function fulfillAvailableIpsForQueues(): Promise<void> {
+  lastQueueFulfillAt = Date.now();
   const { releaseExpiredCheckoutIpHolds } = await import("@/lib/checkout-ip-hold");
   await releaseExpiredCheckoutIpHolds();
   for (let i = 0; i < 32; i++) {
@@ -399,7 +411,7 @@ export async function markWaitlistFulfilledForUser(
 export async function getUserWaitlistView(
   userId: string
 ): Promise<UserWaitlistView> {
-  await fulfillAvailableIpsForQueues();
+  await fulfillAvailableIpsForQueuesThrottled();
   const entry = await activeWaitlistForUser(userId);
   if (!entry) {
     return {

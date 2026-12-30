@@ -177,6 +177,27 @@ export interface Order {
   paypalPayerEmail?: string;
   /** Total USD cents PayPal is billing (base plan + surcharge); snapshot for admin display. */
   paypalMonthlyUsdCents?: number;
+  /**
+   * Paid upgrade that has not finished applying yet. Lets a retry skip a second
+   * charge if Proxmox failed after the on-chain payment was accepted.
+   */
+  pendingHardwareChange?: {
+    kind: "plan" | "disk_add";
+    targetServiceId?: string;
+    sizeGb?: number;
+    txHash: string;
+    paidUsdCents: number;
+    paymentToken: "DESO" | "DUSDC";
+    paidAt: string;
+  };
+  /** Mid-cycle upgrade / extra-disk payments collected after the original checkout. */
+  hardwareChangePayments?: {
+    txHash: string;
+    paidAt: string;
+    usdCents: number;
+    paymentToken: "DESO" | "DUSDC";
+    kind: "plan" | "disk_add";
+  }[];
 }
 
 export interface Subscription {
@@ -275,6 +296,9 @@ export async function getServices(): Promise<VPSService[]> {
 }
 
 export async function getService(id: string): Promise<VPSService | undefined> {
+  const cached = await getServices();
+  const hit = cached.find((service) => service.id === id);
+  if (hit) return hit;
   const doc = await db().collection(COL_SERVICES).doc(id).get();
   if (!doc.exists) return undefined;
   return { id: doc.id, ...doc.data() } as VPSService;
@@ -514,6 +538,91 @@ export function normalizeRenewalTxHashHex(raw: string): string {
 /** True if `id` looks like a PayPal renewal record (opaque id, not on-chain hex). */
 function isPaypalRenewalId(id: string): boolean {
   return id.startsWith("paypal_");
+}
+
+const COL_ORDER_PAYMENT_CLAIMS = "order_payment_claims";
+
+/**
+ * Reserve an on-chain checkout payment so the same tx cannot provision two VMs.
+ * Also rejects hashes already stored on an order or renewal record.
+ */
+export async function claimOrderPaymentTx(params: {
+  txHashHex: string;
+  userId: string;
+}): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const id = normalizeRenewalTxHashHex(params.txHashHex);
+  if (!/^[0-9a-f]{64}$/.test(id)) {
+    return { ok: false, reason: "Invalid payment transaction id" };
+  }
+
+  const existingRenewal = await getRenewalTxByHash(id);
+  if (existingRenewal) {
+    return {
+      ok: false,
+      reason: "This transaction was already used for a renewal",
+    };
+  }
+
+  const orders = await getOrders();
+  const reused = orders.find((order) => {
+    const stored = order.paymentTxHash
+      ? normalizeRenewalTxHashHex(order.paymentTxHash)
+      : "";
+    if (stored === id) return true;
+    return (order.hardwareChangePayments ?? []).some(
+      (payment) => normalizeRenewalTxHashHex(payment.txHash) === id
+    );
+  });
+  if (reused) {
+    return {
+      ok: false,
+      reason: "This transaction was already used for another order",
+    };
+  }
+
+  try {
+    await db().runTransaction(async (tx) => {
+      const ref = db().collection(COL_ORDER_PAYMENT_CLAIMS).doc(id);
+      const snap = await tx.get(ref);
+      if (snap.exists) {
+        throw new Error("PAYMENT_TX_ALREADY_CLAIMED");
+      }
+      tx.set(ref, {
+        txHashHex: id,
+        userId: params.userId,
+        claimedAt: new Date().toISOString(),
+      });
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "";
+    if (message.includes("PAYMENT_TX_ALREADY_CLAIMED")) {
+      return {
+        ok: false,
+        reason: "This transaction was already used for another order",
+      };
+    }
+    throw err;
+  }
+
+  return { ok: true };
+}
+
+export async function attachOrderPaymentClaim(
+  txHashHex: string,
+  orderId: string
+): Promise<void> {
+  const id = normalizeRenewalTxHashHex(txHashHex);
+  if (!id) return;
+  await db()
+    .collection(COL_ORDER_PAYMENT_CLAIMS)
+    .doc(id)
+    .set({ orderId }, { merge: true });
+}
+
+export async function releaseOrderPaymentClaim(txHashHex: string): Promise<void> {
+  const id = normalizeRenewalTxHashHex(txHashHex);
+  if (!id) return;
+  await db().collection(COL_ORDER_PAYMENT_CLAIMS).doc(id).delete();
 }
 
 export async function getRenewalTxByHash(

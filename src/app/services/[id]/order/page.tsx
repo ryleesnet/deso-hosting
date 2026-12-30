@@ -395,9 +395,14 @@ export default function OrderPage() {
         (paymentResult as { submittedTransactionResponse?: { TxnHashHex?: string; TransactionHashHex?: string } })?.submittedTransactionResponse?.TxnHashHex ||
         (paymentResult as { submittedTransactionResponse?: { TransactionHashHex?: string } })?.submittedTransactionResponse?.TransactionHashHex ||
         (paymentResult as { constructedTransactionResponse?: { TransactionIDHex?: string } })?.constructedTransactionResponse?.TransactionIDHex;
+      if (!txHash) {
+        throw new Error(
+          "Payment submitted, but no transaction hash was returned. Contact support with your DeSo payment details before retrying."
+        );
+      }
 
       const payload = buildOrderCreatePayload({
-        txHash: txHash || undefined,
+        txHash,
         paymentToken,
       });
       if (!payload) throw new Error("Order not ready");

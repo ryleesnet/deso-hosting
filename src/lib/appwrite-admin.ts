@@ -19,6 +19,7 @@ export const APPWRITE_COLLECTIONS = [
   "checkout_ip_holds",
   "deso_dusdc_conversions",
   "ip_hold_reservations",
+  "order_payment_claims",
   "orders",
   "os_templates",
   "payment_refunds",
@@ -118,7 +119,7 @@ type TablesDbClient = {
     tableId: string;
     queries?: string[];
     total?: boolean;
-  }): Promise<{ rows: Array<Record<string, unknown>> }>;
+  }): Promise<{ rows: Array<Record<string, unknown>>; total?: number }>;
   getRow(params: {
     databaseId: string;
     tableId: string;
@@ -139,6 +140,16 @@ type TablesDbClient = {
 
 let tablesDb: TablesDbClient | null = null;
 let schemaReady: Promise<void> | null = null;
+let cachedConfig:
+  | {
+      at: number;
+      endpoint: string;
+      projectId: string;
+      apiKey: string;
+      databaseId: string;
+    }
+  | null = null;
+const CONFIG_TTL_MS = 10_000;
 
 function reloadAppwriteEnv(): void {
   loadEnv({
@@ -154,6 +165,10 @@ export function getAppwriteConfig(): {
   apiKey: string;
   databaseId: string;
 } {
+  const now = Date.now();
+  if (cachedConfig && now - cachedConfig.at < CONFIG_TTL_MS) {
+    return cachedConfig;
+  }
   reloadAppwriteEnv();
   const endpoint = process.env.APPWRITE_ENDPOINT?.trim();
   const projectId = process.env.APPWRITE_PROJECT_ID?.trim();
@@ -164,7 +179,8 @@ export function getAppwriteConfig(): {
       "Appwrite is not configured. Set APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID, and APPWRITE_API_KEY in .env."
     );
   }
-  return { endpoint, projectId, apiKey, databaseId };
+  cachedConfig = { at: now, endpoint, projectId, apiKey, databaseId };
+  return cachedConfig;
 }
 
 function encodePath(value: string): string {
@@ -329,6 +345,7 @@ export async function ensureAppwriteSchema(): Promise<void> {
       }
 
       for (const tableId of APPWRITE_COLLECTIONS) {
+        let created = false;
         try {
           await db.getTable({ databaseId, tableId });
         } catch (err) {
@@ -343,8 +360,9 @@ export async function ensureAppwriteSchema(): Promise<void> {
             columns: TABLE_COLUMNS,
             indexes: TABLE_INDEXES,
           });
+          created = true;
         }
-        await waitForTableReady(tableId);
+        if (created) await waitForTableReady(tableId);
       }
     })().catch((err) => {
       schemaReady = null;

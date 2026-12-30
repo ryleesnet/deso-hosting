@@ -13,6 +13,8 @@ import {
 } from "@/lib/appwrite-admin";
 
 const PAGE_SIZE = 100;
+const DOC_CACHE_MS = 5_000;
+const LIST_CACHE_MS = 3_000;
 const INDEXED_STRING_FIELDS = [
   "userId",
   "status",
@@ -93,17 +95,74 @@ type StoredRow = {
   payload: string;
 };
 
+type CacheEntry<T> = { at: number; value: T };
+
+const docCache = new Map<string, CacheEntry<StoredRow | null>>();
+const listCache = new Map<string, CacheEntry<StoredRow[]>>();
+const countCache = new Map<string, CacheEntry<number>>();
+
+function docCacheKey(tableId: string, docId: string): string {
+  return `${tableId}/${docId}`;
+}
+
+function listCacheKey(tableId: string, extraQueries: string[]): string {
+  return `${tableId}?${extraQueries.join("&")}`;
+}
+
+function readCache<T>(
+  map: Map<string, CacheEntry<T>>,
+  key: string,
+  ttlMs: number
+): T | undefined {
+  const hit = map.get(key);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at >= ttlMs) {
+    map.delete(key);
+    return undefined;
+  }
+  return hit.value;
+}
+
+function rememberDoc(tableId: string, docId: string, row: StoredRow | null): void {
+  docCache.set(docCacheKey(tableId, docId), { at: Date.now(), value: row });
+}
+
+function invalidateTableCache(tableId: string): void {
+  const prefix = `${tableId}/`;
+  for (const key of docCache.keys()) {
+    if (key.startsWith(prefix)) docCache.delete(key);
+  }
+  for (const key of listCache.keys()) {
+    if (key.startsWith(`${tableId}?`)) listCache.delete(key);
+  }
+  for (const key of countCache.keys()) {
+    if (key.startsWith(`${tableId}?`)) countCache.delete(key);
+  }
+}
+
 async function listAllRows(
   tableId: string,
-  extraQueries: string[] = []
+  extraQueries: string[] = [],
+  maxRows?: number
 ): Promise<StoredRow[]> {
+  const cacheKey = listCacheKey(
+    tableId,
+    maxRows != null ? [...extraQueries, `max:${maxRows}`] : extraQueries
+  );
+  if (!currentTx()) {
+    const cached = readCache(listCache, cacheKey, LIST_CACHE_MS);
+    if (cached) return cached;
+  }
+
   await ensureAppwriteSchema();
   const { databaseId } = getAppwriteConfig();
   const db = getTablesDb();
   const rows: StoredRow[] = [];
   let cursor: string | undefined;
+  const pageSize =
+    maxRows != null && maxRows > 0 ? Math.min(PAGE_SIZE, maxRows) : PAGE_SIZE;
   for (;;) {
-    const queries = [...extraQueries, Query.limit(PAGE_SIZE)];
+    const queries = [...extraQueries, Query.limit(pageSize)];
     if (cursor) queries.push(Query.cursorAfter(cursor));
     const page = await db.listRows({
       databaseId,
@@ -112,20 +171,72 @@ async function listAllRows(
       total: false,
     });
     for (const row of page.rows) {
-      rows.push(row as unknown as StoredRow);
+      const stored = row as unknown as StoredRow;
+      rows.push(stored);
+      const id = stored.firestoreId || stored.$id;
+      if (id) rememberDoc(tableId, id, stored);
+      if (maxRows != null && rows.length >= maxRows) break;
     }
-    if (page.rows.length < PAGE_SIZE) break;
+    if (maxRows != null && rows.length >= maxRows) break;
+    if (page.rows.length < pageSize) break;
     const last = page.rows[page.rows.length - 1] as StoredRow | undefined;
     cursor = last?.$id;
     if (!cursor) break;
   }
+  if (!currentTx()) {
+    listCache.set(cacheKey, { at: Date.now(), value: rows });
+  }
   return rows;
+}
+
+async function countRows(
+  tableId: string,
+  extraQueries: string[] = []
+): Promise<number> {
+  const cacheKey = listCacheKey(tableId, extraQueries);
+  if (!currentTx()) {
+    const cached = readCache(countCache, cacheKey, LIST_CACHE_MS);
+    if (cached !== undefined) return cached;
+  }
+  await ensureAppwriteSchema();
+  const { databaseId } = getAppwriteConfig();
+  const page = await getTablesDb().listRows({
+    databaseId,
+    tableId,
+    queries: [...extraQueries, Query.limit(1)],
+    total: true,
+  });
+  const total =
+    typeof page.total === "number" && Number.isFinite(page.total)
+      ? page.total
+      : (await listAllRows(tableId, extraQueries)).length;
+  if (!currentTx()) {
+    countCache.set(cacheKey, { at: Date.now(), value: total });
+  }
+  return total;
+}
+
+async function findRowByFirestoreId(
+  tableId: string,
+  docId: string
+): Promise<StoredRow | null> {
+  const matches = await listAllRows(
+    tableId,
+    [Query.equal("firestoreId", docId)],
+    1
+  );
+  return matches[0] ?? null;
 }
 
 async function readRowByDocId(
   tableId: string,
   docId: string
 ): Promise<StoredRow | null> {
+  if (!currentTx()) {
+    const cached = readCache(docCache, docCacheKey(tableId, docId), DOC_CACHE_MS);
+    if (cached !== undefined) return cached;
+  }
+
   await ensureAppwriteSchema();
   const { databaseId } = getAppwriteConfig();
   const db = getTablesDb();
@@ -137,18 +248,18 @@ async function readRowByDocId(
       rowId,
     })) as unknown as StoredRow;
     if (row.firestoreId && row.firestoreId !== docId) {
-      const matches = await listAllRows(tableId, [
-        Query.equal("firestoreId", docId),
-      ]);
-      return matches[0] ?? null;
+      const match = await findRowByFirestoreId(tableId, docId);
+      rememberDoc(tableId, docId, match);
+      return match;
     }
+    rememberDoc(tableId, docId, row);
     return row;
   } catch (err) {
     if (!isAppwriteNotFound(err)) throw err;
-    const matches = await listAllRows(tableId, [
-      Query.equal("firestoreId", docId),
-    ]);
-    return matches[0] ?? null;
+    const match =
+      rowId === docId ? null : await findRowByFirestoreId(tableId, docId);
+    rememberDoc(tableId, docId, match);
+    return match;
   }
 }
 
@@ -171,6 +282,7 @@ async function writeRow(
       ...indexedColumns(payload),
     },
   });
+  invalidateTableCache(tableId);
 }
 
 async function deleteRowByDocId(tableId: string, docId: string): Promise<void> {
@@ -182,6 +294,7 @@ async function deleteRowByDocId(tableId: string, docId: string): Promise<void> {
     tableId,
     rowId: existing.$id,
   });
+  invalidateTableCache(tableId);
 }
 
 export class DocumentSnapshot {
@@ -310,6 +423,11 @@ export class QueryRef {
   count(): { get: () => Promise<{ data: () => { count: number } }> } {
     return {
       get: async () => {
+        const extra = indexedQueries(this.filters);
+        if (extra) {
+          const count = await countRows(this.tableId, extra);
+          return { data: () => ({ count }) };
+        }
         const snap = await this.get();
         return { data: () => ({ count: snap.size }) };
       },
@@ -324,29 +442,12 @@ export class QueryRef {
   }
 
   private async loadDocs(): Promise<DocumentSnapshot[]> {
-    const extra: string[] = [];
-    let useIndex = this.filters.length > 0;
-    for (const filter of this.filters) {
-      if (filter.op !== "==") {
-        useIndex = false;
-        break;
-      }
-      if (
-        INDEXED_STRING_FIELDS.includes(
-          filter.field as (typeof INDEXED_STRING_FIELDS)[number]
-        ) &&
-        typeof filter.value === "string"
-      ) {
-        extra.push(Query.equal(filter.field, filter.value));
-      } else if (filter.field === "vlanTag" && typeof filter.value === "number") {
-        extra.push(Query.equal("vlanTag", filter.value));
-      } else {
-        useIndex = false;
-        break;
-      }
-    }
-
-    const rows = await listAllRows(this.tableId, useIndex ? extra : []);
+    const extra = indexedQueries(this.filters);
+    const rows = await listAllRows(
+      this.tableId,
+      extra ?? [],
+      extra && this.max != null && this.max >= 0 ? this.max : undefined
+    );
     const docs: DocumentSnapshot[] = [];
     for (const row of rows) {
       const id = row.firestoreId || row.$id;
@@ -376,6 +477,27 @@ export class QueryRef {
     }
     return docs;
   }
+}
+
+function indexedQueries(filters: WhereClause[]): string[] | null {
+  if (filters.length === 0) return [];
+  const extra: string[] = [];
+  for (const filter of filters) {
+    if (filter.op !== "==") return null;
+    if (
+      INDEXED_STRING_FIELDS.includes(
+        filter.field as (typeof INDEXED_STRING_FIELDS)[number]
+      ) &&
+      typeof filter.value === "string"
+    ) {
+      extra.push(Query.equal(filter.field, filter.value));
+    } else if (filter.field === "vlanTag" && typeof filter.value === "number") {
+      extra.push(Query.equal("vlanTag", filter.value));
+    } else {
+      return null;
+    }
+  }
+  return extra;
 }
 
 function matchesFilters(data: DocData, filters: WhereClause[]): boolean {
