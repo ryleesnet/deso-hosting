@@ -14,12 +14,12 @@
  *
  * Behavior:
  *  - Every request is verified against PayPal's `/verify-webhook-signature`.
- *  - `event.id` is used as the idempotency key (Firestore `paypal_events`).
+ *  - `event.id` is used as the idempotency key (database `paypal_events`).
  *  - PAYMENT.SALE.COMPLETED extends the linked order's Subscription by taking
  *    PayPal's `next_billing_time` as the new `nextPaymentAt` (or +1 month if
  *    PayPal didn't return one), and creates a `renewal_txs/paypal_<sale.id>`
  *    record with the correct DESO-equivalent nanos for reporting.
- *  - Any subscription failure/cancel event marks the Firestore Subscription
+ *  - Any subscription failure/cancel event marks the database Subscription
  *    `past_due` so the existing dunning cron suspends the VPS after
  *    `BILLING_SUSPEND_AFTER_DAYS_PAST_DUE`.
  */
@@ -188,7 +188,7 @@ async function handleSaleCompleted(event: PaypalWebhookEvent) {
   const txHashHex = `paypal_${saleId.toLowerCase()}`;
   const alreadyApplied = await getRenewalTxByHash(txHashHex);
 
-  // Pull the canonical next_billing_time from PayPal so our Firestore date
+  // Pull the canonical next_billing_time from PayPal so our database date
   // stays in sync with PayPal's schedule. Falls back to old+1 month.
   let nextPaymentAtIso = subscription.nextPaymentAt;
   try {

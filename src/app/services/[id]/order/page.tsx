@@ -122,7 +122,7 @@ export default function OrderPage() {
   }, [vmNameMode, vmNameDraft]);
   /** Catalogue image profile ID for provisioning (ignored when plan has ≤1 implicit image). */
   const [selectedImageProfileId, setSelectedImageProfileId] = useState("");
-  /** Global catalogue from `/api/os-templates` (Firestore). */
+  /** Global catalogue from `/api/os-templates` (database). */
   const [hostedProfiles, setHostedProfiles] = useState<
     { id: string; label: string; templateVmid?: number; imageFile?: string }[]
   >([]);

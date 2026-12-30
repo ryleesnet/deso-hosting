@@ -129,7 +129,7 @@ npm run db:seed-public-ips
 npm run db:seed-public-ips -- --sync-orders
 ```
 
-**Migrating from Firestore:** Keep Firebase credentials available, then run once:
+**One-time source copy:** If you still need to recopy historical data, keep the old source credentials available, then run:
 
 ```bash
 npm run db:migrate-appwrite

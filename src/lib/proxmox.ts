@@ -1917,7 +1917,7 @@ export async function getClusterResources(): Promise<
 /**
  * Given a VMID, return the Proxmox node that currently hosts it.
  *
- * Fast path: probe the caller's hint (Firestore-cached `orders.node`). If PVE
+ * Fast path: probe the caller's hint (database-cached `orders.node`). If PVE
  * answers `status/current`, the VM still lives there.
  *
  * Slow path: cluster-wide lookup via `/cluster/resources?type=vm`. Used when

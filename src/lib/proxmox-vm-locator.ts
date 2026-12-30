@@ -3,7 +3,7 @@
  *
  * Every order stores the node it was provisioned on (`orders.node`). When an
  * operator migrates a VM between hosts (via `qm migrate`, the PVE web UI, or
- * HA failover) the VM's node changes but our Firestore row does not. Any
+ * HA failover) the VM's node changes but our database row does not. Any
  * subsequent API call that uses `/nodes/${order.node}/qemu/${vmid}/...` then
  * 404s and the site "loses" the VM.
  *
@@ -15,7 +15,7 @@
  * `resolveOrderVmLocation` does two things:
  *   1. Asks Proxmox for the VM's current node (fast-path uses `order.node`,
  *      slow-path scans `/cluster/resources?type=vm`).
- *   2. If the node drifted, transparently updates `orders.node` in Firestore
+ *   2. If the node drifted, transparently updates `orders.node` in the database
  *      so the next call goes straight to the fast-path.
  *
  * That means every VM-related endpoint self-heals after a manual migration —
@@ -44,7 +44,7 @@ export interface ResolvedVmLocation {
 /**
  * Resolve the current live node for an order's VM.
  *
- * When the VM has moved, `orders.node` is transparently updated in Firestore
+ * When the VM has moved, `orders.node` is transparently updated in the database
  * (best-effort — a persistence failure never blocks the caller).
  *
  * When the VM cannot be located anywhere in the cluster, returns
@@ -80,7 +80,7 @@ export async function resolveOrderVmLocation(
 
   if (result.moved) {
     console.log(
-      `[proxmox-vm-locator] Order ${order.id} VM ${vmid} moved: ${hint || "(none)"} -> ${result.node}. Syncing Firestore.`
+      `[proxmox-vm-locator] Order ${order.id} VM ${vmid} moved: ${hint || "(none)"} -> ${result.node}. Syncing database.`
     );
     try {
       await updateOrder(order.id, { node: result.node });

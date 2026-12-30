@@ -1,5 +1,5 @@
 /**
- * Firestore `orders` in status `cancelled` are kept for a retention period, then purged (doc delete).
+ * database `orders` in status `cancelled` are kept for a retention period, then purged (doc delete).
  * Subscriptions are removed immediately on cancel — see `/api/orders/[orderId]/cancel`.
  */
 

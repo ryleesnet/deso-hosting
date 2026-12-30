@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FieldValue, getDb as getFirestoreDb } from "@/lib/db-store";
+import { FieldValue, getDb } from "@/lib/db-store";
 import { getOrder } from "@/lib/db";
 import { requireUser } from "@/lib/api-auth";
 import { removePrivateLanFromVM } from "@/lib/proxmox";
@@ -64,7 +64,7 @@ export async function POST(
     if (!enabled) {
       const { node } = await resolveOrderVmLocation(order);
       await removePrivateLanFromVM(node, order.vmid);
-      await getFirestoreDb().collection(ORDERS).doc(orderId).update({
+      await getDb().collection(ORDERS).doc(orderId).update({
         privateLanEnabled: false,
         privateLanIp: FieldValue.delete(),
         privateLanVlan: FieldValue.delete(),
@@ -79,7 +79,7 @@ export async function POST(
       order.privateLanIp
     );
 
-    await getFirestoreDb().collection(ORDERS).doc(orderId).update({
+    await getDb().collection(ORDERS).doc(orderId).update({
       privateLanEnabled: true,
       privateLanVlan: vlan,
       privateLanIp: ip,

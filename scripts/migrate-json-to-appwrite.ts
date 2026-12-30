@@ -1,7 +1,7 @@
 /**
  * One-time import of legacy ./data/*.json into Appwrite.
  * Run from project root after configuring Appwrite in `.env`:
- *   npx tsx scripts/migrate-json-to-firestore.ts
+ *   npx tsx scripts/migrate-json-to-appwrite.ts
  */
 import "dotenv/config";
 import fs from "fs";

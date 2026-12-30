@@ -787,7 +787,7 @@ export default function AdminPage() {
     }
   }
 
-  /** Import existing VM: link Firestore order + subscription without cloning. */
+  /** Import existing VM: link database order + subscription without cloning. */
   const [importUserId, setImportUserId] = useState("");
   const [importServiceId, setImportServiceId] = useState("");
   const [importNode, setImportNode] = useState("");

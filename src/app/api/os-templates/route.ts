@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { readActiveOsTemplateProfiles } from "@/lib/db";
 
-/** Active global OS catalogue (Firestore `os_templates`). Public read for checkout / dashboard. */
+/** Active global OS catalogue (database `os_templates`). Public read for checkout / dashboard. */
 export async function GET() {
   try {
     const profiles = await readActiveOsTemplateProfiles();

@@ -1,5 +1,5 @@
 /**
- * Plan memory is stored as MiB in Firestore / Proxmox `memory` (MB-equivalent).
+ * Plan memory is stored as MiB in the database / Proxmox `memory` (MB-equivalent).
  * Admin UI edits whole GB; values are always normalized to a multiple of 1024.
  */
 

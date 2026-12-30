@@ -4,7 +4,7 @@
  */
 
 import { createHash } from "crypto";
-import { getDb as getFirestoreDb } from "@/lib/db-store";
+import { getDb } from "@/lib/db-store";
 import { getOrdersByUser } from "@/lib/db";
 
 const COL = "user_private_networks";
@@ -37,7 +37,7 @@ export async function getOrCreatePrivateVlanForUser(userId: string): Promise<num
     throw new Error("userId required");
   }
 
-  const db = getFirestoreDb();
+  const db = getDb();
   const docId = hashUserDocId(userId);
   const ref = db.collection(COL).doc(docId);
 

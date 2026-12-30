@@ -86,7 +86,7 @@ type ApplyHardwareToVmOptions = NonNullable<
 >;
 
 /**
- * Builds the optional third argument for {@link applyServiceHardwareToVM} from Firestore order state.
+ * Builds the optional third argument for {@link applyServiceHardwareToVM} from the database order state.
  */
 async function buildApplyHardwareOptionsFromOrder(
   order: Order
@@ -155,7 +155,7 @@ async function applyHardwareToProvisionedVm(
 
 /**
  * Change the VPS to a different active catalogue plan (CPU/RAM/disk tier). The VM must be stopped;
- * this halts gracefully (ACPI, then forced stop), applies new sizing, updates Firestore and
+ * this halts gracefully (ACPI, then forced stop), applies new sizing, updates database and
  * recurring subscription nanos when present, then restarts only if it was running before.
  *
  * Does not shrink the root disk: the target plan disk size must not be smaller than the
@@ -276,7 +276,7 @@ export async function performVpsPlanChange(
  * step failed (e.g. transient PVE errors) without re-cloning the VM.
  */
 /**
- * Re-apply plan + cloud-init + optional private LAN from Firestore to Proxmox without
+ * Re-apply plan + cloud-init + optional private LAN from the database to Proxmox without
  * changing subscription status or marking the order active.
  */
 export async function syncProvisionedVmConfigFromOrder(
@@ -310,8 +310,8 @@ export async function configureProvisionedVM(orderId: string): Promise<void> {
 
   await applyHardwareToProvisionedVm(order, service);
 
-  // Use "" rather than undefined so the merged Firestore doc actually clears any prior error;
-  // forFirestore strips undefined fields, which would leave the old error in place.
+  // Use "" rather than undefined so the merged database doc actually clears any prior error;
+  // toStoredDoc strips undefined fields, which would leave the old error in place.
   await updateOrder(orderId, {
     status: "active",
     provisionError: "",
@@ -319,7 +319,7 @@ export async function configureProvisionedVM(orderId: string): Promise<void> {
 
   if (order.publicIpv4) {
     // Read the (possibly migration-corrected) node back out — applyHardwareToProvisionedVm
-    // resolves via cluster lookup and Firestore-heals `orders.node`, so re-reading here
+    // resolves via cluster lookup and database-heals `orders.node`, so re-reading here
     // guarantees `public_ips` stays consistent with wherever the VM actually lives now.
     const fresh = await getOrder(orderId);
     const currentNode = fresh?.node?.trim() || order.node;

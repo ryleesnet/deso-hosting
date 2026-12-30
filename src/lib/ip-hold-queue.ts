@@ -7,7 +7,7 @@
  * so checkout never reopens on that address while someone is queued.
  */
 
-import { FieldValue, getDb as getFirestoreDb } from "@/lib/db-store";
+import { FieldValue, getDb } from "@/lib/db-store";
 import { getService } from "@/lib/db";
 import {
   adminReleasePublicIpUserHold,
@@ -118,14 +118,14 @@ function mapWaitlist(
 export async function listAdminHoldReservations(): Promise<
   AdminHoldReservation[]
 > {
-  const snap = await getFirestoreDb().collection(COL_ADMIN_HOLDS).get();
+  const snap = await getDb().collection(COL_ADMIN_HOLDS).get();
   return snap.docs
     .map((d) => mapAdminHold(d.id, d.data() as Partial<AdminHoldReservation>))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
 export async function listWaitlistEntries(): Promise<VpsWaitlistEntry[]> {
-  const snap = await getFirestoreDb().collection(COL_WAITLIST).get();
+  const snap = await getDb().collection(COL_WAITLIST).get();
   return snap.docs
     .map((d) => mapWaitlist(d.id, d.data() as Partial<VpsWaitlistEntry>))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -145,7 +145,7 @@ async function activeWaitlistForUser(
   userId: string
 ): Promise<VpsWaitlistEntry | null> {
   const uid = userId.trim();
-  const snap = await getFirestoreDb()
+  const snap = await getDb()
     .collection(COL_WAITLIST)
     .where("userId", "==", uid)
     .get();
@@ -197,7 +197,7 @@ async function notifyWaitlistReady(entry: VpsWaitlistEntry): Promise<void> {
     `Hi ${greet}, your ${plan} hold is ready. Sign in to finish creating and paying for the VPS. ` +
     `You are not charged until you complete checkout: ${link}`;
   const sent = await notifyUser({ userId: entry.userId, message });
-  const ref = getFirestoreDb().collection(COL_WAITLIST).doc(entry.id);
+  const ref = getDb().collection(COL_WAITLIST).doc(entry.id);
   if (sent.ok) {
     await ref.update({ notifiedAt: nowIso(), dmError: FieldValue.delete() });
   } else {
@@ -250,7 +250,7 @@ export async function fulfillAvailableIpsForQueues(): Promise<void> {
     if (adminNext) {
       const held = await claimAvailableIpForUser(ip.address, adminNext.userId);
       if (!held) continue;
-      await getFirestoreDb()
+      await getDb()
         .collection(COL_ADMIN_HOLDS)
         .doc(adminNext.id)
         .update({
@@ -269,7 +269,7 @@ export async function fulfillAvailableIpsForQueues(): Promise<void> {
     const held = await claimAvailableIpForUser(ip.address, waiter.userId);
     if (!held) continue;
     const readyAt = nowIso();
-    await getFirestoreDb().collection(COL_WAITLIST).doc(waiter.id).update({
+    await getDb().collection(COL_WAITLIST).doc(waiter.id).update({
       status: "ready",
       address: ip.address,
       readyAt,
@@ -304,14 +304,14 @@ export async function enqueueAdminHoldReservation(
     status: "pending",
     createdAt: nowIso(),
   };
-  await getFirestoreDb().collection(COL_ADMIN_HOLDS).doc(id).set(row);
+  await getDb().collection(COL_ADMIN_HOLDS).doc(id).set(row);
   await fulfillAvailableIpsForQueues();
-  const snap = await getFirestoreDb().collection(COL_ADMIN_HOLDS).doc(id).get();
+  const snap = await getDb().collection(COL_ADMIN_HOLDS).doc(id).get();
   return mapAdminHold(id, (snap.data() ?? row) as Partial<AdminHoldReservation>);
 }
 
 export async function cancelAdminHoldReservation(id: string): Promise<void> {
-  const ref = getFirestoreDb().collection(COL_ADMIN_HOLDS).doc(id.trim());
+  const ref = getDb().collection(COL_ADMIN_HOLDS).doc(id.trim());
   const snap = await ref.get();
   if (!snap.exists) throw new Error("Reservation not found");
   const row = mapAdminHold(snap.id, snap.data() as Partial<AdminHoldReservation>);
@@ -357,7 +357,7 @@ export async function joinVpsWaitlist(params: {
     status: "waiting",
     createdAt: nowIso(),
   };
-  await getFirestoreDb().collection(COL_WAITLIST).doc(id).set(row);
+  await getDb().collection(COL_WAITLIST).doc(id).set(row);
   return row;
 }
 
@@ -376,7 +376,7 @@ export async function leaveVpsWaitlist(userId: string): Promise<void> {
     }
   }
 
-  await getFirestoreDb().collection(COL_WAITLIST).doc(entry.id).update({
+  await getDb().collection(COL_WAITLIST).doc(entry.id).update({
     status: "cancelled",
     cancelledAt: nowIso(),
   });
@@ -389,7 +389,7 @@ export async function markWaitlistFulfilledForUser(
 ): Promise<void> {
   const entry = await activeWaitlistForUser(userId);
   if (!entry) return;
-  await getFirestoreDb().collection(COL_WAITLIST).doc(entry.id).update({
+  await getDb().collection(COL_WAITLIST).doc(entry.id).update({
     status: "fulfilled",
     fulfilledAt: nowIso(),
     fulfilledOrderId: orderId,

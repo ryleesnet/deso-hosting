@@ -1,6 +1,6 @@
 /**
  * Document store used by the hosting app. Backed by Appwrite TablesDB.
- * The public API matches the Firestore Admin calls this project already uses.
+ * Call sites use collection/doc/query helpers that match the previous document API.
  */
 
 import { createHash } from "crypto";
@@ -575,9 +575,4 @@ let singleton: AppDb | null = null;
 export function getDb(): AppDb {
   if (!singleton) singleton = new AppDb();
   return singleton;
-}
-
-/** @deprecated Use getDb(). Kept so remaining call sites keep compiling during the cutover. */
-export function getFirestoreDb(): AppDb {
-  return getDb();
 }

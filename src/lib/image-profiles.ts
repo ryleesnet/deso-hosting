@@ -10,7 +10,7 @@ const IMAGE_FILE_INVALID_CHARS_RE = /[\s"'`;|&$<>*?()\\]/;
 /**
  * Same validation as `db.validateOsTemplateImageFile` — kept local so this
  * module (used by both server + edge-adjacent bundles) stays free of
- * firebase-admin imports.
+ * database client imports.
  */
 function sanitizeImageFileValue(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
@@ -45,7 +45,7 @@ function profileRecord(
   };
 }
 
-/** Normalize & validate incoming JSON for Firestore PATCH/POST (returns [] when invalid shapes). */
+/** Normalize & validate incoming JSON for database PATCH/POST (returns [] when invalid shapes). */
 export function sanitizeImageProfilesInput(raw: unknown): ServiceImageProfile[] {
   if (!Array.isArray(raw)) return [];
   const ids = new Set<string>();
@@ -66,7 +66,7 @@ export function sanitizeImageProfilesInput(raw: unknown): ServiceImageProfile[] 
 }
 
 /**
- * Parses `process.env.TEMPLATE_CATALOG_JSON`. Used after Firestore collection `os_templates`
+ * Parses `process.env.TEMPLATE_CATALOG_JSON`. Used after database collection `os_templates`
  * and per-order overrides when building the OS image catalogue.
  */
 function effectiveTemplatesFromEnvironment(): ServiceImageProfile[] {
@@ -92,19 +92,19 @@ function fallbackTemplatesFromPlanAndEnv(
 
 /**
  * Resolves the effective OS image catalogue (cloud-image files only):
- * persisted `orders.imageProfiles` → Firestore `os_templates` (active rows) →
+ * persisted `orders.imageProfiles` → database `os_templates` (active rows) →
  * `TEMPLATE_CATALOG_JSON` → leftover plan catalogue.
  */
 function resolveTemplateCatalog(
   order: Pick<Order, "imageProfiles"> | null,
-  hostedFromFirestore: readonly ServiceImageProfile[],
+  hostedOsTemplates: readonly ServiceImageProfile[],
   service: Pick<VPSService, "imageProfiles" | "proxmoxTemplate">
 ): ServiceImageProfile[] {
   if (order) {
     const vps = sanitizeImageProfilesInput(order.imageProfiles ?? []);
     if (vps.length > 0) return vps;
   }
-  const hosted = sanitizeImageProfilesInput(Array.from(hostedFromFirestore ?? []));
+  const hosted = sanitizeImageProfilesInput(Array.from(hostedOsTemplates ?? []));
   if (hosted.length > 0) return hosted;
   return fallbackTemplatesFromPlanAndEnv(service);
 }
@@ -112,17 +112,17 @@ function resolveTemplateCatalog(
 /** Pre-order picker: pass profiles from GET `/api/os-templates` plus the selected plan. */
 export function effectiveTemplatesForCheckout(
   service: Pick<VPSService, "imageProfiles" | "proxmoxTemplate">,
-  hostedFromFirestore: ServiceImageProfile[] = []
+  hostedOsTemplates: ServiceImageProfile[] = []
 ): ServiceImageProfile[] {
-  return resolveTemplateCatalog(null, hostedFromFirestore, service);
+  return resolveTemplateCatalog(null, hostedOsTemplates, service);
 }
 
 export function effectiveTemplatesForOrder(
   order: Pick<Order, "imageProfiles">,
   service: Pick<VPSService, "imageProfiles" | "proxmoxTemplate">,
-  hostedFromFirestore: ServiceImageProfile[] = []
+  hostedOsTemplates: ServiceImageProfile[] = []
 ): ServiceImageProfile[] {
-  return resolveTemplateCatalog(order, hostedFromFirestore, service);
+  return resolveTemplateCatalog(order, hostedOsTemplates, service);
 }
 
 export function profileByIdInList(
@@ -232,12 +232,12 @@ export function displayCloneImageSummary(
     "cloneTemplateVmid" | "cloneImageProfileId" | "imageProfiles"
   >,
   catalog: Pick<VPSService, "imageProfiles" | "proxmoxTemplate"> | undefined,
-  hostedFromFirestore: ServiceImageProfile[] = []
+  hostedOsTemplates: ServiceImageProfile[] = []
 ): string | null {
   const planPick = catalog ?? {};
   const profiles = resolveTemplateCatalog(
     order as Pick<Order, "imageProfiles">,
-    hostedFromFirestore,
+    hostedOsTemplates,
     planPick
   );
   if (profiles.length === 0) return null;

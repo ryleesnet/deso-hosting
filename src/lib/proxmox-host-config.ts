@@ -1,11 +1,11 @@
 /**
- * Firestore-backed defaults for new VM creation (placement, storage, network).
+ * Appwrite-backed defaults for new VM creation (placement, storage, network).
  *
  * Doc path: `proxmox_host_config/default`.
- * Env vars remain fallbacks when Firestore fields are blank.
+ * Env vars remain fallbacks when database fields are blank.
  */
 
-import { getDb as getFirestoreDb } from "@/lib/db-store";
+import { getDb } from "@/lib/db-store";
 
 const COL = "proxmox_host_config";
 const DEFAULT_DOC_ID = "default";
@@ -134,13 +134,13 @@ export function validateProxmoxNodeName(raw: string): string | { error: string }
 let cached: { value: ProxmoxHostConfig; expiresAt: number } | null = null;
 const CACHE_TTL_MS = 5_000;
 
-async function readFirestoreConfig(): Promise<ProxmoxHostConfig> {
+async function readStoredConfig(): Promise<ProxmoxHostConfig> {
   const now = Date.now();
   if (cached && cached.expiresAt > now) return cached.value;
 
   let value: ProxmoxHostConfig = {};
   try {
-    const snap = await getFirestoreDb().collection(COL).doc(DEFAULT_DOC_ID).get();
+    const snap = await getDb().collection(COL).doc(DEFAULT_DOC_ID).get();
     if (snap.exists) {
       const raw = (snap.data() ?? {}) as RawConfigDoc;
       value = {
@@ -156,7 +156,7 @@ async function readFirestoreConfig(): Promise<ProxmoxHostConfig> {
     }
   } catch (err) {
     console.warn(
-      "[proxmox-host-config] failed to read Firestore config; falling back to env:",
+      "[proxmox-host-config] failed to read database config; falling back to env:",
       err
     );
   }
@@ -239,9 +239,9 @@ export async function resolvePublicNet0(bridgeOverride?: string): Promise<string
   return formatPublicNet0(bridge, cfg.effectivePublicVlanTag);
 }
 
-/** Effective host defaults: Firestore → env → built-in fallbacks. */
+/** Effective host defaults: database → env → built-in fallbacks. */
 export async function getProxmoxHostConfig(): Promise<ProxmoxHostConfigEffective> {
-  const fromStore = await readFirestoreConfig();
+  const fromStore = await readStoredConfig();
   return withEffectiveFields(fromStore);
 }
 
@@ -257,7 +257,7 @@ export async function resolveProxmoxBackupStoragePool(): Promise<string> {
   return cfg.effectiveBackupStorage;
 }
 
-/** Admin write — pass `null` to clear a Firestore override. */
+/** Admin write — pass `null` to clear a database override. */
 export async function setProxmoxHostConfig(patch: {
   defaultCloneNode?: string | null;
   autoPlaceNewVms?: boolean | null;
@@ -268,7 +268,7 @@ export async function setProxmoxHostConfig(patch: {
   publicVlanTag?: number | null;
   privateLanBridge?: string | null;
 }): Promise<ProxmoxHostConfigEffective> {
-  const ref = getFirestoreDb().collection(COL).doc(DEFAULT_DOC_ID);
+  const ref = getDb().collection(COL).doc(DEFAULT_DOC_ID);
   const update: Record<string, unknown> = {
     updatedAt: new Date().toISOString(),
   };

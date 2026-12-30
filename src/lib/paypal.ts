@@ -186,7 +186,7 @@ export async function paypalFetch<T = unknown>(
 
 /**
  * Return a PayPal Plan id (`P-...`) for the given service + monthly-cents
- * snapshot, creating a Product + Plan on first use. Cached in Firestore so we
+ * snapshot, creating a Product + Plan on first use. Cached in the database so we
  * don't recreate a Plan every time an admin loads the checkout page.
  */
 export async function ensurePaypalPlanForService(

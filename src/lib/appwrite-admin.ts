@@ -5,6 +5,9 @@
  * Server-side only.
  */
 
+import { config as loadEnv } from "dotenv";
+import path from "path";
+
 export const APPWRITE_COLLECTIONS = [
   "accounting_manual_payments",
   "accounting_marks",
@@ -137,12 +140,21 @@ type TablesDbClient = {
 let tablesDb: TablesDbClient | null = null;
 let schemaReady: Promise<void> | null = null;
 
+function reloadAppwriteEnv(): void {
+  loadEnv({
+    path: path.join(process.cwd(), ".env"),
+    override: true,
+    quiet: true,
+  });
+}
+
 export function getAppwriteConfig(): {
   endpoint: string;
   projectId: string;
   apiKey: string;
   databaseId: string;
 } {
+  reloadAppwriteEnv();
   const endpoint = process.env.APPWRITE_ENDPOINT?.trim();
   const projectId = process.env.APPWRITE_PROJECT_ID?.trim();
   const apiKey = process.env.APPWRITE_API_KEY?.trim();

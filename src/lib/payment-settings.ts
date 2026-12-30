@@ -1,10 +1,10 @@
 /**
- * Firestore-backed payment wallet settings.
+ * Appwrite-backed payment wallet settings.
  *
  * Doc path: `app_settings/payments`.
  */
 
-import { getDb as getFirestoreDb } from "@/lib/db-store";
+import { getDb } from "@/lib/db-store";
 
 const COL = "app_settings";
 const DOC_ID = "payments";
@@ -42,7 +42,7 @@ export async function getPaymentSettings(): Promise<PaymentSettings> {
 
   let value: PaymentSettings = { autoConvertDesoToDusdc: false };
   try {
-    const snap = await getFirestoreDb().collection(COL).doc(DOC_ID).get();
+    const snap = await getDb().collection(COL).doc(DOC_ID).get();
     if (snap.exists) {
       const raw = (snap.data() ?? {}) as RawDoc;
       value = {
@@ -52,7 +52,7 @@ export async function getPaymentSettings(): Promise<PaymentSettings> {
     }
   } catch (err) {
     console.warn(
-      "[payment-settings] failed to read Firestore settings; using defaults:",
+      "[payment-settings] failed to read database settings; using defaults:",
       err
     );
   }
@@ -72,7 +72,7 @@ export async function setPaymentSettings(patch: {
         : current.autoConvertDesoToDusdc,
     updatedAt: new Date().toISOString(),
   };
-  await getFirestoreDb().collection(COL).doc(DOC_ID).set(next, { merge: true });
+  await getDb().collection(COL).doc(DOC_ID).set(next, { merge: true });
   cached = { value: next, expiresAt: Date.now() + CACHE_TTL_MS };
   return next;
 }

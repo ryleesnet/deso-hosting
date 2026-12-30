@@ -109,7 +109,7 @@ export async function POST(
 
     // Persist (or clear) the key on the order so the dashboard reflects current state and any
     // future re-provision / configure step uses the same key. Use "" rather than undefined so
-    // forFirestore (which strips undefined) actually clears the field on delete.
+    // toStoredDoc (which strips undefined) actually clears the field on delete.
     await updateOrder(orderId, { cloudInitSshKeys: nextSshKeys });
 
     return NextResponse.json({

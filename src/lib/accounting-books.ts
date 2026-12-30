@@ -6,7 +6,7 @@
  * open queue without deleting the payment.
  */
 
-import { getDb as getFirestoreDb } from "@/lib/db-store";
+import { getDb } from "@/lib/db-store";
 import { fetchDesoUsernamesByPublicKeys } from "@/lib/deso-profile";
 import { getUsdPerDeso } from "@/lib/deso-usd-rate";
 import { extraDisksAddonUsdCents } from "@/lib/extra-disk-pricing";
@@ -162,7 +162,7 @@ function orderFields(
 }
 
 async function readMarks(): Promise<Map<string, string>> {
-  const snap = await getFirestoreDb().collection(COL_MARKS).get();
+  const snap = await getDb().collection(COL_MARKS).get();
   const marks = new Map<string, string>();
   for (const doc of snap.docs) {
     const enteredAt = (doc.data() as MarkDoc).enteredAt;
@@ -174,7 +174,7 @@ async function readMarks(): Promise<Map<string, string>> {
 async function readManualPayments(): Promise<
   Array<ManualPaymentDoc & { id: string }>
 > {
-  const snap = await getFirestoreDb().collection(COL_MANUAL).get();
+  const snap = await getDb().collection(COL_MANUAL).get();
   return snap.docs.map((doc) => {
     const data = doc.data() as ManualPaymentDoc;
     return { ...data, id: doc.id };
@@ -340,7 +340,7 @@ export async function setAccountingEntryEntered(params: {
     throw new Error("Payment not found");
   }
 
-  const ref = getFirestoreDb().collection(COL_MARKS).doc(id);
+  const ref = getDb().collection(COL_MARKS).doc(id);
   if (!params.entered) {
     await ref.delete();
     logApp("info", `Akaunting mark cleared for ${found.kind} ${found.orderId}`, {
@@ -393,7 +393,7 @@ export async function recordManualAccountingPayment(params: {
   if (typeof params.usdCents === "number" && Number.isFinite(params.usdCents)) {
     doc.usdCents = Math.max(0, Math.round(params.usdCents));
   }
-  await getFirestoreDb()
+  await getDb()
     .collection(COL_MANUAL)
     .doc(id)
     .set(doc, { merge: true });

@@ -8,7 +8,7 @@
  * expired automatically if checkout is abandoned.
  */
 
-import { FieldValue, getDb as getFirestoreDb } from "@/lib/db-store";
+import { FieldValue, getDb } from "@/lib/db-store";
 import {
   PUBLIC_IPS_COLLECTION,
   countHeldPublicIpsForUser,
@@ -56,7 +56,7 @@ function unusedCheckoutHold(
 async function unusedHoldAddressForUser(
   userId: string
 ): Promise<string | null> {
-  const snap = await getFirestoreDb()
+  const snap = await getDb()
     .collection(PUBLIC_IPS_COLLECTION)
     .where("reservedForUserId", "==", userId)
     .get();
@@ -77,7 +77,7 @@ async function unusedHoldAddressForUser(
  * Durable admin / waitlist holds are left alone.
  */
 export async function releaseExpiredCheckoutIpHolds(): Promise<number> {
-  const db = getFirestoreDb();
+  const db = getDb();
   const now = Date.now();
   const snap = await db.collection(COL_CHECKOUT_HOLDS).get();
   let released = 0;
@@ -101,7 +101,7 @@ async function releaseCheckoutHoldAddress(
   userId: string,
   address: string
 ): Promise<boolean> {
-  const db = getFirestoreDb();
+  const db = getDb();
   const ref = db.collection(PUBLIC_IPS_COLLECTION).doc(address);
   const now = nowIso();
 
@@ -156,7 +156,7 @@ export async function acquireCheckoutIpHold(
     return { address, expiresAt: null, skipped: false };
   }
 
-  const db = getFirestoreDb();
+  const db = getDb();
   const lockRef = db.collection(COL_CHECKOUT_HOLDS).doc(uid);
   const now = new Date();
   const createdAt = nowIso(now);
@@ -247,7 +247,7 @@ async function refreshCheckoutHoldIfOwned(
   userId: string,
   address: string
 ): Promise<string | null> {
-  const db = getFirestoreDb();
+  const db = getDb();
   const ipRef = db.collection(PUBLIC_IPS_COLLECTION).doc(address);
   const lockRef = db.collection(COL_CHECKOUT_HOLDS).doc(userId);
   const now = new Date();
@@ -285,7 +285,7 @@ export async function releaseCheckoutIpHold(userId: string): Promise<void> {
   const uid = userId.trim();
   if (!uid) return;
 
-  const db = getFirestoreDb();
+  const db = getDb();
   const lockRef = db.collection(COL_CHECKOUT_HOLDS).doc(uid);
   const lockSnap = await lockRef.get();
   if (!lockSnap.exists) return;
@@ -309,7 +309,7 @@ export async function consumeCheckoutIpHold(userId: string): Promise<void> {
   const uid = userId.trim();
   if (!uid) return;
 
-  const db = getFirestoreDb();
+  const db = getDb();
   const lockRef = db.collection(COL_CHECKOUT_HOLDS).doc(uid);
   const lockSnap = await lockRef.get();
   if (!lockSnap.exists) return;

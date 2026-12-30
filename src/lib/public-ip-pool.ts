@@ -1,10 +1,10 @@
 /**
  * Public IPv4 pool for Proxmox cloud-init (ipconfig0).
  *
- * Address inventory lives in Firestore (`public_ips` collection); see `public-ip-store.ts`.
- * Routing config (gateway / prefix / DNS) lives in Firestore (`public_ips_config/default`);
+ * Address inventory lives in the database (`public_ips` collection); see `public-ip-store.ts`.
+ * Routing config (gateway / prefix / DNS) lives in the database (`public_ips_config/default`);
  * see `public-ip-config.ts`. Env vars (PUBLIC_IP_GATEWAY / PUBLIC_IP_PREFIX_LEN / PUBLIC_IP_DNS)
- * remain as a backwards-compatible fallback when the Firestore config doc is absent.
+ * remain as a backwards-compatible fallback when the database config doc is absent.
  *
  * Seeding the IP list (from optional CIDR) → `npm run db:seed-public-ips`.
  */
@@ -13,7 +13,7 @@ import {
   allocatePublicIpAssignment,
   countAvailablePublicIps,
   countHeldPublicIpsForUser,
-  isFirestorePublicIpPoolSeeded,
+  isPublicIpPoolSeeded,
 } from "@/lib/public-ip-store";
 import { NEW_VPS_CAPACITY_MESSAGE } from "@/lib/vps-capacity";
 import { getPublicIpPoolConfig } from "@/lib/public-ip-config";
@@ -65,21 +65,21 @@ function parseExcludeList(raw: string | undefined): Set<string> {
 
 /**
  * True when both:
- *   - At least one row exists in Firestore `public_ips`.
- *   - A gateway is resolvable (Firestore `public_ips_config/default` or env `PUBLIC_IP_GATEWAY`).
+ *   - At least one row exists in the database `public_ips`.
+ *   - A gateway is resolvable (database `public_ips_config/default` or env `PUBLIC_IP_GATEWAY`).
  *
  * Without a gateway we cannot build a usable cloud-init `ipconfig0`, so we skip allocation.
- * If you have IPs seeded but allocation isn't happening, check that the Firestore config doc
+ * If you have IPs seeded but allocation isn't happening, check that the database config doc
  * has `gateway` set (or that `PUBLIC_IP_GATEWAY` is set in env).
  */
 export async function isPublicIpPoolConfigured(): Promise<boolean> {
-  const seeded = await isFirestorePublicIpPoolSeeded();
+  const seeded = await isPublicIpPoolSeeded();
   if (!seeded) return false;
   const cfg = await getPublicIpPoolConfig();
   if (!cfg.gateway) {
     console.warn(
-      "[public-ip-pool] Firestore has IP rows but no gateway is configured. " +
-        "Set `gateway` in `public_ips_config/default` (Firestore) or PUBLIC_IP_GATEWAY in env."
+      "[public-ip-pool] database has IP rows but no gateway is configured. " +
+        "Set `gateway` in `public_ips_config/default` (database) or PUBLIC_IP_GATEWAY in env."
     );
     return false;
   }
@@ -111,7 +111,7 @@ export async function newVpsCapacityBlockReason(
 }
 
 /**
- * Allocate a free address from Firestore and mark it for this user/order (optional vmid/node).
+ * Allocate a free address from the database and mark it for this user/order (optional vmid/node).
  */
 export async function allocatePublicIpForOrder(params: {
   userId: string;
@@ -134,7 +134,7 @@ export async function getPublicIpGateway(): Promise<string | undefined> {
 
 /**
  * Proxmox `nameserver` field: space-separated is typical for multiple entries.
- * Reads from Firestore config first, falling back to PUBLIC_IP_DNS env.
+ * Reads from the database config first, falling back to PUBLIC_IP_DNS env.
  */
 export async function getPublicIpNameserverParam(): Promise<string | undefined> {
   const cfg = await getPublicIpPoolConfig();
@@ -156,7 +156,7 @@ export async function cloudInitNetworkForIp(
   const cfg = await getPublicIpPoolConfig();
   if (!cfg.gateway) {
     throw new Error(
-      "Public IP gateway is not configured. Set `gateway` in Firestore `public_ips_config/default` or PUBLIC_IP_GATEWAY in env."
+      "Public IP gateway is not configured. Set `gateway` in the database `public_ips_config/default` or PUBLIC_IP_GATEWAY in env."
     );
   }
   return {

@@ -141,7 +141,7 @@ export async function performExtraDiskAdd(
 }
 
 /**
- * Halt the guest, detach extra volume at `diskIndex`, update Firestore extras + billing, restart if needed.
+ * Halt the guest, detach extra volume at `diskIndex`, update database extras + billing, restart if needed.
  * **Destructive**: all filesystem data on that volume is permanently lost from the VM's perspective.
  */
 export async function performExtraDiskRemove(

@@ -1,14 +1,14 @@
 /**
- * Firestore-backed routing config for the public IPv4 pool: gateway, prefix length, DNS.
+ * Appwrite-backed routing config for the public IPv4 pool: gateway, prefix length, DNS.
  *
  * Pairs with the `public_ips` collection (per-address inventory) so that the entire pool —
- * addresses + their L3 routing — is configurable from Firestore (or the admin UI), with env
+ * addresses + their L3 routing — is configurable from the database (or the admin UI), with env
  * vars retained as a backwards-compatible fallback for callers that still set them.
  *
  * Doc path: `public_ips_config/default`.
  */
 
-import { getDb as getFirestoreDb } from "@/lib/db-store";
+import { getDb } from "@/lib/db-store";
 
 const COL = "public_ips_config";
 const DEFAULT_DOC_ID = "default";
@@ -45,14 +45,14 @@ function asPrefixLen(v: unknown): number | undefined {
 let cached: { value: PublicIpPoolConfig; expiresAt: number } | null = null;
 const CACHE_TTL_MS = 5_000;
 
-/** Read the Firestore config doc once, with a tiny in-process cache to avoid hot-path reads. */
-async function readFirestoreConfig(): Promise<PublicIpPoolConfig> {
+/** Read the database config doc once, with a tiny in-process cache to avoid hot-path reads. */
+async function readStoredConfig(): Promise<PublicIpPoolConfig> {
   const now = Date.now();
   if (cached && cached.expiresAt > now) return cached.value;
 
   let value: PublicIpPoolConfig = {};
   try {
-    const snap = await getFirestoreDb().collection(COL).doc(DEFAULT_DOC_ID).get();
+    const snap = await getDb().collection(COL).doc(DEFAULT_DOC_ID).get();
     if (snap.exists) {
       const raw = (snap.data() ?? {}) as RawConfigDoc;
       value = {
@@ -64,7 +64,7 @@ async function readFirestoreConfig(): Promise<PublicIpPoolConfig> {
     }
   } catch (err) {
     console.warn(
-      "[public-ip-config] failed to read Firestore config; falling back to env:",
+      "[public-ip-config] failed to read database config; falling back to env:",
       err
     );
   }
@@ -73,17 +73,17 @@ async function readFirestoreConfig(): Promise<PublicIpPoolConfig> {
   return value;
 }
 
-/** Force the next call to refetch from Firestore (use after admin writes). */
+/** Force the next call to refetch from the database (use after admin writes). */
 export function invalidatePublicIpPoolConfigCache(): void {
   cached = null;
 }
 
 /**
- * Effective config: Firestore values win over env. Env stays as a fallback so existing
- * deployments that set PUBLIC_IP_* in `.env` keep working without any Firestore seeding.
+ * Effective config: database values win over env. Env stays as a fallback so existing
+ * deployments that set PUBLIC_IP_* in `.env` keep working without any database seeding.
  */
 export async function getPublicIpPoolConfig(): Promise<PublicIpPoolConfig> {
-  const fromStore = await readFirestoreConfig();
+  const fromStore = await readStoredConfig();
   const envGateway = asTrimmedString(process.env.PUBLIC_IP_GATEWAY);
   const envPrefixLen = asPrefixLen(process.env.PUBLIC_IP_PREFIX_LEN);
   const envDns = asTrimmedString(process.env.PUBLIC_IP_DNS);
@@ -102,7 +102,7 @@ export async function setPublicIpPoolConfig(patch: {
   prefixLen?: number | null;
   dns?: string | null;
 }): Promise<PublicIpPoolConfig> {
-  const ref = getFirestoreDb().collection(COL).doc(DEFAULT_DOC_ID);
+  const ref = getDb().collection(COL).doc(DEFAULT_DOC_ID);
   const update: Record<string, unknown> = {
     updatedAt: new Date().toISOString(),
   };

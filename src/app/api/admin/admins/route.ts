@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  addFirestoreAdmin,
+  addAdminPublicKey,
   canRemoveAdminPublicKey,
   listAdminDirectory,
-  removeFirestoreAdmin,
+  removeAdminPublicKey,
   validateAdminPublicKey,
 } from "@/lib/admin-access";
 import { requireAdmin } from "@/lib/api-auth";
@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: validated.error }, { status: 400 });
     }
 
-    await addFirestoreAdmin(validated, auth.publicKey);
+    await addAdminPublicKey(validated, auth.publicKey);
     const directory = await listAdminDirectory(auth.publicKey);
     return NextResponse.json(directory);
   } catch (err) {
@@ -62,7 +62,7 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: allowed.error }, { status: 400 });
     }
 
-    await removeFirestoreAdmin(validated);
+    await removeAdminPublicKey(validated);
     const directory = await listAdminDirectory(auth.publicKey);
     return NextResponse.json(directory);
   } catch (err) {

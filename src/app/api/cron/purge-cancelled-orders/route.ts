@@ -4,7 +4,7 @@ import { purgeCancelledOrdersPastRetention } from "@/lib/cancelled-order-retenti
 /**
  * POST /api/cron/purge-cancelled-orders
  * Authorization: Bearer CRON_SECRET — or ?secret= (same as billing-dunning).
- * Deletes Firestore `orders` documents that have been `cancelled` longer than CANCELLED_ORDER_RETENTION_DAYS (default 90).
+ * Deletes database `orders` documents that have been `cancelled` longer than CANCELLED_ORDER_RETENTION_DAYS (default 90).
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.CRON_SECRET?.trim();

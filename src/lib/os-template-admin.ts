@@ -1,4 +1,4 @@
-/** Build a stable document id candidate from display label (Firestore `os_templates`). */
+/** Build a stable document id candidate from display label (database `os_templates`). */
 export function suggestHostedTemplateDocId(label: string): string {
   let s = label
     .trim()

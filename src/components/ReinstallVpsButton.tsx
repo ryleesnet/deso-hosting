@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 
-/** Matches server `imageProfiles`; avoid importing firebase-bound modules in the client bundle. */
+/** Matches server `imageProfiles`; avoid importing server database modules in the client bundle. */
 export type ClientImageProfile = {
   id: string;
   label: string;

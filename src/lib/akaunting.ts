@@ -8,7 +8,7 @@
  * Failures are logged and never thrown — a books outage must not fail checkout.
  */
 
-import { getDb as getFirestoreDb } from "@/lib/db-store";
+import { getDb } from "@/lib/db-store";
 import { logApp, logError, logWarn } from "@/lib/app-log";
 import { fetchDesoUsernameByPublicKey } from "@/lib/deso-profile";
 
@@ -319,7 +319,7 @@ async function contactFor(
   const userId = input.userId.trim();
   const resolved = await akauntingCustomerName(userId);
   const wantedName = resolved.name;
-  const db = getFirestoreDb();
+  const db = getDb();
   const ref = db.collection(COL_CONTACTS).doc(safeDocId(userId));
   const existing = await ref.get();
   if (existing.exists) {
@@ -402,7 +402,7 @@ async function findInvoice(
 async function claimPayment(
   reference: string
 ): Promise<"posted" | "busy" | { documentId?: number }> {
-  const db = getFirestoreDb();
+  const db = getDb();
   const ref = db.collection(COL_PAYMENTS).doc(safeDocId(reference));
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -425,7 +425,7 @@ async function claimPayment(
 }
 
 async function savePayment(reference: string, patch: PaymentRecord): Promise<void> {
-  await getFirestoreDb()
+  await getDb()
     .collection(COL_PAYMENTS)
     .doc(safeDocId(reference))
     .set(patch, { merge: true });
@@ -602,7 +602,7 @@ export async function postPaypalSaleToAkaunting(
   if (skipUnconfiguredAkaunting(saleRef, input.userId)) return;
   const initialRef = `paypal-initial-${input.subscriptionId.trim().toLowerCase()}`;
   try {
-    const saleDoc = await getFirestoreDb()
+    const saleDoc = await getDb()
       .collection(COL_PAYMENTS)
       .doc(safeDocId(saleRef))
       .get();
@@ -613,7 +613,7 @@ export async function postPaypalSaleToAkaunting(
     const recent =
       Number.isFinite(created) && Date.now() - created >= 0 && Date.now() - created < 24 * 60 * 60 * 1000;
     if (recent) {
-      const initialDoc = await getFirestoreDb()
+      const initialDoc = await getDb()
         .collection(COL_PAYMENTS)
         .doc(safeDocId(initialRef))
         .get();

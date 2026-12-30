@@ -14,7 +14,7 @@ type Row = {
   imageFile?: string;
 };
 
-/** Admin CRUD for global Firestore catalogue `os_templates`. */
+/** Admin CRUD for global database catalogue `os_templates`. */
 export function OsTemplatesAdminPanel({ embedded = false }: { embedded?: boolean }) {
   const [templates, setTemplates] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);

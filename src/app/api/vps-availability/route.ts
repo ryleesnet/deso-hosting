@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
     });
   } catch (err) {
     console.error("[vps-availability]", err);
-    // Fail open so a transient Firestore error does not freeze the storefront.
+    // Fail open so a transient database error does not freeze the storefront.
     return NextResponse.json({ creationEnabled: true, message: null });
   }
 }

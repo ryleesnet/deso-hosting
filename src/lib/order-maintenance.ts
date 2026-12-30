@@ -1,7 +1,7 @@
 /**
  * Hardware jobs (plan resize, extra disks, backup restore) set boolean flags
  * on the order. If the Node process dies mid-job, those flags stay set and
- * the dashboard would read Firestore until the tab closes. Stamp a start
+ * the dashboard would read database until the tab closes. Stamp a start
  * time and clear the flags once that time is too old.
  */
 

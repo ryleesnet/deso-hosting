@@ -5,7 +5,7 @@
  * converted at most once. Failures are logged and do not undo the order.
  */
 
-import { getDb as getFirestoreDb } from "@/lib/db-store";
+import { getDb } from "@/lib/db-store";
 import { logApp } from "@/lib/app-log";
 import { getPaymentSettings } from "@/lib/payment-settings";
 import {
@@ -61,7 +61,7 @@ function conversionDocId(paymentTxHash: string): string {
 export async function listRecentDesoDusdcConversions(
   limit = 12
 ): Promise<DesoDusdcConversionRecord[]> {
-  const snap = await getFirestoreDb().collection(COL).get();
+  const snap = await getDb().collection(COL).get();
   return snap.docs
     .map((d) => ({
       id: d.id,
@@ -100,10 +100,10 @@ async function convertOne(params: {
   source: DesoDusdcConversionRecord["source"];
   orderId?: string;
 }): Promise<void> {
-  const ref = getFirestoreDb().collection(COL).doc(params.paymentTxHash);
+  const ref = getDb().collection(COL).doc(params.paymentTxHash);
   const now = new Date().toISOString();
 
-  const claimed = await getFirestoreDb().runTransaction(async (tx) => {
+  const claimed = await getDb().runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (snap.exists) {
       const data = snap.data() as DesoDusdcConversionRecord;

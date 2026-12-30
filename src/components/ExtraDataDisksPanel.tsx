@@ -29,7 +29,7 @@ type Limits = {
 
 type Props = {
   orderId: string;
-  /** Firestore `extraDisksGb` (sizes in GB); order matches disks after the OS disk. */
+  /** database `extraDisksGb` (sizes in GB); order matches disks after the OS disk. */
   extraDisksGb?: number[];
   adjustingPlan?: boolean;
   hardwareMaintenance?: boolean;

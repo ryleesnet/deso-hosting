@@ -6,7 +6,7 @@
  * admin can send it from that wallet and record the refund transaction.
  */
 
-import { getDb as getFirestoreDb } from "@/lib/db-store";
+import { getDb } from "@/lib/db-store";
 import { logApp } from "@/lib/app-log";
 import {
   getOrder,
@@ -116,13 +116,13 @@ function renewalOrderIds(tx: RenewalTxRecord): string[] {
 async function readRefund(
   id: string
 ): Promise<PaymentRefundRecord | undefined> {
-  const doc = await getFirestoreDb().collection(COL_REFUNDS).doc(id).get();
+  const doc = await getDb().collection(COL_REFUNDS).doc(id).get();
   if (!doc.exists) return undefined;
   return { id: doc.id, ...(doc.data() as Omit<PaymentRefundRecord, "id">) };
 }
 
 export async function listPaymentRefunds(): Promise<PaymentRefundRecord[]> {
-  const snap = await getFirestoreDb().collection(COL_REFUNDS).get();
+  const snap = await getDb().collection(COL_REFUNDS).get();
   return snap.docs.map((d) => ({
     id: d.id,
     ...(d.data() as Omit<PaymentRefundRecord, "id">),
@@ -545,8 +545,8 @@ export async function refundOnchainPayment(params: {
     status: "pending",
   };
 
-  const ref = getFirestoreDb().collection(COL_REFUNDS).doc(id);
-  const claimed = await getFirestoreDb().runTransaction(async (tx) => {
+  const ref = getDb().collection(COL_REFUNDS).doc(id);
+  const claimed = await getDb().runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (snap.exists) {
       const data = snap.data() as PaymentRefundRecord;

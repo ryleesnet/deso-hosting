@@ -1,5 +1,5 @@
 /**
- * Seed Firestore collection `public_ips` from PUBLIC_IP_POOL_CIDR (see .env).
+ * Seed database collection `public_ips` from PUBLIC_IP_POOL_CIDR (see .env).
  * Only creates missing documents; does not overwrite existing assignments.
  *
  *   npm run db:seed-public-ips
@@ -8,7 +8,7 @@
  * --sync-orders  — after seeding, mark IPs as assigned for non-cancelled orders that have publicIpv4.
  */
 import "dotenv/config";
-import { getDb as getFirestoreDb } from "../src/lib/db-store";
+import { getDb } from "../src/lib/db-store";
 import { listPoolCandidateIpsFromEnv } from "../src/lib/public-ip-pool";
 import { PUBLIC_IPS_COLLECTION } from "../src/lib/public-ip-store";
 import { getOrders } from "../src/lib/db";
@@ -40,7 +40,7 @@ async function main() {
     return;
   }
 
-  const db = getFirestoreDb();
+  const db = getDb();
   const now = new Date().toISOString();
   const col = db.collection(PUBLIC_IPS_COLLECTION);
 

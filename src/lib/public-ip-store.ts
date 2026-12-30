@@ -1,10 +1,10 @@
 /**
- * Firestore-backed public IPv4 inventory: each address is a document so you can
- * see assignment (user / order / VM) in the Firebase console or future admin UI.
+ * Appwrite-backed public IPv4 inventory: each address is a document so you can
+ * see assignment (user / order / VM) in the admin UI or future admin UI.
  */
 
 import { randomInt } from "crypto";
-import { FieldValue, getDb as getFirestoreDb } from "@/lib/db-store";
+import { FieldValue, getDb } from "@/lib/db-store";
 
 const COL_PUBLIC_IPS = "public_ips";
 
@@ -65,13 +65,13 @@ function shuffleInPlace<T>(arr: T[]): void {
   }
 }
 
-export async function isFirestorePublicIpPoolSeeded(): Promise<boolean> {
-  const agg = await getFirestoreDb().collection(COL_PUBLIC_IPS).count().get();
+export async function isPublicIpPoolSeeded(): Promise<boolean> {
+  const agg = await getDb().collection(COL_PUBLIC_IPS).count().get();
   return agg.data().count > 0;
 }
 
 export async function countAvailablePublicIps(): Promise<number> {
-  const agg = await getFirestoreDb()
+  const agg = await getDb()
     .collection(COL_PUBLIC_IPS)
     .where("status", "==", "available")
     .count()
@@ -83,7 +83,7 @@ export async function countAvailablePublicIps(): Promise<number> {
 export async function countHeldPublicIpsForUser(userId: string): Promise<number> {
   const uid = userId.trim();
   if (!uid) return 0;
-  const snap = await getFirestoreDb()
+  const snap = await getDb()
     .collection(COL_PUBLIC_IPS)
     .where("reservedForUserId", "==", uid)
     .get();
@@ -103,7 +103,7 @@ export async function allocatePublicIpAssignment(params: {
   vmid?: number;
   node?: string;
 }): Promise<string> {
-  const db = getFirestoreDb();
+  const db = getDb();
   const now = new Date().toISOString();
   const userId = params.userId.trim();
 
@@ -131,7 +131,7 @@ export async function allocatePublicIpAssignment(params: {
       });
       if (docs.length === 0) {
         throw new Error(
-          "Public IPv4 pool exhausted (no addresses with status=available in Firestore). Add or seed addresses."
+          "Public IPv4 pool exhausted (no addresses with status=available in the database). Add or seed addresses."
         );
       }
       shuffleInPlace(docs);
@@ -140,7 +140,7 @@ export async function allocatePublicIpAssignment(params: {
 
     if (!chosen) {
       throw new Error(
-        "Public IPv4 pool exhausted (no addresses with status=available in Firestore). Add or seed addresses."
+        "Public IPv4 pool exhausted (no addresses with status=available in the database). Add or seed addresses."
       );
     }
 
@@ -178,7 +178,7 @@ export async function allocatePublicIpAssignment(params: {
 export async function releasePublicIpAssignmentByOrderId(
   orderId: string
 ): Promise<void> {
-  const db = getFirestoreDb();
+  const db = getDb();
   const snap = await db
     .collection(COL_PUBLIC_IPS)
     .where("orderId", "==", orderId)
@@ -228,7 +228,7 @@ export async function updatePublicIpMachineForOrder(
   vmid: number,
   node: string
 ): Promise<void> {
-  const db = getFirestoreDb();
+  const db = getDb();
   const snap = await db
     .collection(COL_PUBLIC_IPS)
     .where("orderId", "==", orderId)
@@ -248,7 +248,7 @@ export async function updatePublicIpMachineForOrder(
 }
 
 export async function listPublicIpRecords(): Promise<PublicIpRecord[]> {
-  const snap = await getFirestoreDb().collection(COL_PUBLIC_IPS).get();
+  const snap = await getDb().collection(COL_PUBLIC_IPS).get();
   return snap.docs.map((d) => {
     const x = d.data() as Partial<PublicIpRecord>;
     return { ...x, address: x.address ?? d.id } as PublicIpRecord;
@@ -274,7 +274,7 @@ export async function adminPatchPublicIpRecord(params: {
     throw new Error(`status must be one of: ${VALID_STATUSES.join(", ")}`);
   }
 
-  const db = getFirestoreDb();
+  const db = getDb();
   const ref = db.collection(COL_PUBLIC_IPS).doc(addr);
   const snap = await ref.get();
   if (!snap.exists) {
@@ -334,7 +334,7 @@ export async function adminReservePublicIpForUser(params: {
     throw new Error("Valid DeSo public key is required");
   }
 
-  const db = getFirestoreDb();
+  const db = getDb();
   const ref = db.collection(COL_PUBLIC_IPS).doc(addr);
   const now = new Date().toISOString();
 
@@ -379,7 +379,7 @@ export async function adminReleasePublicIpUserHold(
   const addr = address.trim();
   if (!addr) throw new Error("address required");
 
-  const db = getFirestoreDb();
+  const db = getDb();
   const ref = db.collection(COL_PUBLIC_IPS).doc(addr);
   const snap = await ref.get();
   if (!snap.exists) {

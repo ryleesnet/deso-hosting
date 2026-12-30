@@ -3,7 +3,7 @@
  * Configure APPWRITE_* credentials in `.env` (see `.env.example`).
  */
 
-import { getDb as getFirestoreDb } from "@/lib/db-store";
+import { getDb } from "@/lib/db-store";
 import { attachOrderLogContext } from "@/lib/app-log";
 import type { PaymentToken } from "@/lib/deso-tokens";
 
@@ -24,7 +24,7 @@ const MAX_HOSTED_OS_TEMPLATES = 100;
 
 /** Assignable OS image for checkout / reinstall; stored per plan or per order. */
 export type ServiceImageProfile = {
-  /** Stable slug for APIs (Firestore-safe id). */
+  /** Stable slug for APIs (document-safe id). */
   id: string;
   /** Display name for checkout / dashboard / reinstall. */
   label: string;
@@ -38,7 +38,7 @@ export type ServiceImageProfile = {
   imageFile?: string;
   /**
    * @deprecated Leftover Proxmox template VMID from the old clone flow.
-   * Ignored for provisioning; kept so existing Firestore rows still parse.
+   * Ignored for provisioning; kept so existing database rows still parse.
    */
   templateVmid?: number;
 };
@@ -82,12 +82,12 @@ export interface Order {
   node: string;
   status: "pending" | "provisioning" | "active" | "suspended" | "cancelled";
   createdAt: string;
-  /** Set when status becomes `cancelled`; used for retention before Firestore order doc is purged. */
+  /** Set when status becomes `cancelled`; used for retention before database order doc is purged. */
   cancelledAt?: string;
   expiresAt?: string;
   /** Guest login name from DeSo username — applied via Proxmox cloud-init (ciuser). */
   vmLoginUsername?: string;
-  /** Plaintext initial password; restrict Firestore access in production. */
+  /** Plaintext initial password; restrict database access in production. */
   vmLoginPassword?: string;
   /**
    * Optional caller-supplied Proxmox display name for the VM (validated
@@ -108,7 +108,7 @@ export interface Order {
   cloneTemplateVmid?: number;
   /**
    * Per-VPS override for the OS image catalogue. When empty/absent the host uses the global list
-   * in Firestore `os_templates`, then `TEMPLATE_CATALOG_JSON`, then leftover plan fields on the SKU.
+   * in the database `os_templates`, then `TEMPLATE_CATALOG_JSON`, then leftover plan fields on the SKU.
    */
   imageProfiles?: ServiceImageProfile[];
   /** Static public IPv4 from the pool (Proxmox cloud-init ipconfig0). */
@@ -144,7 +144,7 @@ export interface Order {
   /**
    * When a plan change, disk change, or backup restore started.
    * The status poll clears those flags if this is older than the maintenance limit,
-   * so a crashed background job cannot keep the dashboard reading Firestore.
+   * so a crashed background job cannot keep the dashboard reading database.
    */
   asyncJobStartedAt?: string;
   /**
@@ -194,12 +194,12 @@ export interface Subscription {
 }
 
 function db() {
-  return getFirestoreDb();
+  return getDb();
 }
 
 /**
  * Orders this process has already loaded. The dashboard power poll uses it so
- * `/api/vm/live` can ask Proxmox without reading Firestore again.
+ * `/api/vm/live` can ask Proxmox without reading database again.
  */
 const ownedVmCache = new Map<
   string,
@@ -220,7 +220,7 @@ function forgetOrderVm(orderId: string) {
 }
 
 /**
- * Order identity for the Proxmox power poll. Cache hits do not touch Firestore.
+ * Order identity for the Proxmox power poll. Cache hits do not touch database.
  * A miss reads that one order and caches it.
  */
 export async function getOrderForLiveStatus(
@@ -246,8 +246,8 @@ export async function getOrderForLiveStatus(
   };
 }
 
-/** Removes undefined (Firestore rejects undefined field values). */
-function forFirestore(obj: object): Record<string, unknown> {
+/** Drop undefined fields so stored JSON stays compact. */
+function toStoredDoc(obj: object): Record<string, unknown> {
   return JSON.parse(JSON.stringify(obj)) as Record<string, unknown>;
 }
 
@@ -291,7 +291,7 @@ export async function addService(
   await db()
     .collection(COL_SERVICES)
     .doc(newService.id)
-    .set(forFirestore(newService));
+    .set(toStoredDoc(newService));
   invalidateServicesCache();
   return newService;
 }
@@ -304,7 +304,7 @@ export async function updateService(
   const cur = await ref.get();
   if (!cur.exists) return undefined;
   const merged = { ...cur.data(), ...updates };
-  await ref.set(forFirestore(merged), { merge: true });
+  await ref.set(toStoredDoc(merged), { merge: true });
   const after = await ref.get();
   invalidateServicesCache();
   return { id: after.id, ...after.data() } as VPSService;
@@ -373,7 +373,7 @@ export async function addOrder(
   await db()
     .collection(COL_ORDERS)
     .doc(newOrder.id)
-    .set(forFirestore(newOrder));
+    .set(toStoredDoc(newOrder));
   rememberOrderVm(newOrder);
   attachOrderLogContext(newOrder);
   return newOrder;
@@ -387,7 +387,7 @@ export async function updateOrder(
   const cur = await ref.get();
   if (!cur.exists) return undefined;
   await ref.set(
-    forFirestore({ ...cur.data(), ...updates }),
+    toStoredDoc({ ...cur.data(), ...updates }),
     { merge: true }
   );
   const after = await ref.get();
@@ -437,7 +437,7 @@ export async function addSubscription(
   await db()
     .collection(COL_SUBSCRIPTIONS)
     .doc(newSub.id)
-    .set(forFirestore(newSub));
+    .set(toStoredDoc(newSub));
   return newSub;
 }
 
@@ -449,7 +449,7 @@ export async function updateSubscription(
   const cur = await ref.get();
   if (!cur.exists) return undefined;
   await ref.set(
-    forFirestore({ ...cur.data(), ...updates }),
+    toStoredDoc({ ...cur.data(), ...updates }),
     { merge: true }
   );
   const after = await ref.get();
@@ -500,7 +500,7 @@ export interface RenewalTxRecord {
 }
 
 /**
- * Normalize a renewal identifier into the canonical Firestore doc id.
+ * Normalize a renewal identifier into the canonical database doc id.
  * - DESO/DUSDC on-chain tx hash → lower-case, `0x`-stripped hex.
  * - PayPal sale id              → `paypal_<lower-cased id>` (any string).
  */
@@ -584,7 +584,7 @@ export async function commitSubscriptionRenewalWithTxRecord(params: {
         : {}),
       processedAt: params.lastPaymentAt,
     };
-    transaction.set(renewalRef, forFirestore(record));
+    transaction.set(renewalRef, toStoredDoc(record));
 
     transaction.update(subRef, {
       lastPaymentAt: params.lastPaymentAt,
@@ -680,7 +680,7 @@ export async function commitBatchSubscriptionRenewalWithTxRecord(params: {
       ...(params.paymentToken ? { paymentToken: params.paymentToken } : {}),
       processedAt: params.lastPaymentAt,
     };
-    transaction.set(renewalRef, forFirestore(record));
+    transaction.set(renewalRef, toStoredDoc(record));
 
     for (const { item, ref } of subRefs) {
       transaction.update(ref, {
@@ -748,10 +748,10 @@ export async function recordBillingDmNotification(
   await db()
     .collection(COL_BILLING_DM_NOTIFICATIONS)
     .doc(id)
-    .set(forFirestore(record));
+    .set(toStoredDoc(record));
 }
 
-// --- Global OS templates (Firestore `os_templates`) — checkout / reinstall catalogue
+// --- Global OS templates (database `os_templates`) — checkout / reinstall catalogue
 
 /** Admin row plus {@link ServiceImageProfile} shaped fields (document id == `id`). */
 export type HostedOsTemplateRecord = ServiceImageProfile & {
@@ -917,7 +917,7 @@ export async function createHostedOsTemplate(params: {
   const createdAt = new Date().toISOString();
 
   await ref.set(
-    forFirestore({
+    toStoredDoc({
       label,
       active,
       sortOrder,
@@ -1040,7 +1040,7 @@ export async function updateHostedOsTemplate(
     templateVmid: templateVmid ?? null,
   };
 
-  await ref.set(forFirestore(docPatch), { merge: true });
+  await ref.set(toStoredDoc(docPatch), { merge: true });
   invalidateHostedOsTemplatesCache();
   return merged;
 }
@@ -1097,7 +1097,7 @@ export async function getPaypalPlanRecord(
 }
 
 export async function putPaypalPlanRecord(rec: PaypalPlanRecord): Promise<void> {
-  await db().collection(COL_PAYPAL_PLANS).doc(rec.id).set(forFirestore(rec));
+  await db().collection(COL_PAYPAL_PLANS).doc(rec.id).set(toStoredDoc(rec));
 }
 
 /**
@@ -1119,7 +1119,7 @@ export async function recordPaypalEventIfNew(
     });
     return "new";
   } catch (e) {
-    // Firestore `create` throws when the doc already exists — treat as duplicate.
+    // database `create` throws when the doc already exists — treat as duplicate.
     const msg = e instanceof Error ? e.message : String(e);
     if (/already exists/i.test(msg)) return "duplicate";
     throw e;
